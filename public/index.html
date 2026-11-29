@@ -1114,6 +1114,16 @@ document.addEventListener("visibilitychange", () => {
 if(document.visibilityState === "hidden") hiddenAt = Date.now();
 else if(hiddenAt && Date.now() - hiddenAt > 30*60000 && !state.saving) location.reload();
 });
+// iPhone home-screen apps can resume with the tab bar pinned to a shorter, stale screen height
+// (it ends up mid-screen). Re-placing it once the screen settles snaps it back to the bottom.
+function replaceTabs(){
+const n = document.querySelector(".tabs");
+n.style.display = "none"; void n.offsetHeight; n.style.display = "";
+}
+function settleTabs(){ requestAnimationFrame(replaceTabs); setTimeout(replaceTabs, 300); }
+document.addEventListener("visibilitychange", () => { if(document.visibilityState === "visible") settleTabs(); });
+window.addEventListener("pageshow", settleTabs);
+window.addEventListener("resize", settleTabs);
 })();
 </script>
 </body>
