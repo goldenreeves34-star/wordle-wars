@@ -383,7 +383,7 @@ function header(){
 const t = todayStr(), m = monthOf(t), dim = daysInMonth(m), day = Number(t.slice(8));
 const left = dim - day;
 return `<header class="brand">${titleTiles()}
-<p class="when"><strong>${esc(monthName(m, true))}</strong>Day ${day} of ${dim}<br>Today is Wordle ${fmtN(puzzleOf(t))}</p>
+<p class="when"><strong>${esc(monthName(m, true))}</strong>Day ${day} of ${dim}<br>Today is ${esc(dayLabel(t))}</p>
 </header>`;
 }
 function statusNote(){
@@ -436,7 +436,6 @@ return `<button class="row" role="listitem" data-action="profile" data-id="${esc
 <span><i style="box-shadow:inset 0 0 0 1.5px var(--miss)"></i>Not logged</span>
 <span><i style="background:repeating-linear-gradient(45deg,var(--muted) 0 1.5px,transparent 1.5px 4px)"></i>From the group chat</span>
 </div>` : (allLoaded() ? `<div class="board"><p class="empty">Nobody has logged a score in ${esc(monthName(m))} yet.</p></div>` : "");
-const n = puzzleOf(t);
 const todayChips = playerList().map(p => {
 const s = state.scores.find(x => x.player === p.id && x.date === t);
 const g = s ? Number(s.guesses) : null;
@@ -447,7 +446,7 @@ return `${header()}${statusNote()}
 <section class="hero" aria-live="polite">${hero}</section>
 <section class="section"><h2>${esc(monthName(m, true))} standings</h2>${board}</section>
 <section class="card">
-<div class="section"><h2>Wordle ${fmtN(n)} · today</h2>
+<div class="section"><h2>Today</h2>
 <div class="today-list">${todayChips || '<span class="note">No players yet.</span>'}</div></div>
 ${newWay() ? `<button class="btn" data-action="go" data-to="play">Play today's Wordle</button>` : `<button class="btn" data-action="go" data-to="log">${waiting ? "Log today's score" : "Everyone's in. Change a score"}</button>`}
 </section>
@@ -501,7 +500,7 @@ const sc = state.scores.find(s => s.player === x.player && s.date === x.date);
 const g = sc ? Number(sc.guesses) : null;
 const cls = g == null ? "" : g <= 3 ? "g" : g <= 5 ? "y" : "";
 return `<div class="tmsg">
-<div class="thead"><span class="sr">${esc(pname(x.player))}</span>${nameTiles(pname(x.player), cls + " sm")}<span>${esc(timeAgo(x.at))}${g != null ? ` · ${g >= 7 ? "X" : g} on Wordle ${fmtN(x.puzzle)}` : ""}</span></div>
+<div class="thead"><span class="sr">${esc(pname(x.player))}</span>${nameTiles(pname(x.player), cls + " sm")}<span>${esc(timeAgo(x.at))}${g != null ? ` · ${g >= 7 ? "X" : g} on ${esc(shortDay(x.date))}` : ""}</span></div>
 <p class="tbody">${esc(x.text)}</p></div>`;
 }).join("") : `<p class="empty">Quiet in here. Somebody talk some trash.</p>`;
 return `<section class="section"><h2>Trash talk</h2><div class="talk">${body}</div>
@@ -510,6 +509,7 @@ ${!newWay() ? `<button class="btn ghost" data-action="go" data-to="log">Talk som
 <button class="btn small" data-action="talkpost" ${state.talkDraft.trim() ? "" : "disabled"}>Post it</button></div>` : `<p class="note">Sign in on the Play tab to talk trash.</p>`}</section>`;
 }
 function allowedDates(){
+if(newWay()) return []; // Dec 1 on: no more logging NYT scores, Play is the only way in
 const t = todayStr();
 const first = monthOf(t) + "-01";
 const y = addDays(t, -1);
@@ -821,7 +821,7 @@ ${pushCard(id, p)}
 ${newWay() ? "" : `<button class="btn ghost" data-action="me" data-id="${esc(id)}" data-stay="1">${state.me === id ? "This phone logs as " + esc(p.name) : "This is me"}</button>`}`;
 }
 function renderTabs(cur){
-// The Log tab stays only while there's an old-way day left to log (through Dec 1, for Nov 30). Then Play takes the green spot.
+// The Log tab is gone from Dec 1 (no more logging NYT scores). Play takes the green spot.
 const logOpen = allowedDates().length > 0;
 const tabs = logOpen ? [["board","Board"],["play","Play"],["log","Log"],["champions","Champs"],["players","Players"]] : [["board","Board"],["play","Play"],["champions","Champs"],["players","Players"]];
 const green = logOpen ? "log" : "play";

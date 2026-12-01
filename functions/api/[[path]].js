@@ -166,7 +166,7 @@ const ACTIONS = {
     player = String(player); date = String(date); guesses = Number(guesses);
     if (!(await playerExists(db, player))) throw new Oops("Pick your name first.");
     checkDate(date);
-    if (date >= CUTOVER) throw new Oops("Scores log themselves now. Play today's Wordle on the Play tab.");
+    if (today() >= CUTOVER) throw new Oops("Scores log themselves now. Play today's Wordle on the Play tab.");
     if (!(guesses >= 1 && guesses <= 7 && Math.floor(guesses) === guesses)) throw new Oops("Pick 1 to 6, or X.");
     const n = puzzleOf(date), id = n + "_" + player, text = cleanTalk(talk);
     const steps = [
@@ -193,7 +193,7 @@ const ACTIONS = {
   async removeScore(db, player, date) {
     player = String(player); date = String(date);
     checkDate(date);
-    if (date >= CUTOVER) throw new Oops("Scores log themselves now.");
+    if (today() >= CUTOVER) throw new Oops("Scores log themselves now.");
     const id = puzzleOf(date) + "_" + player;
     await db.batch([db.prepare("DELETE FROM scores WHERE id = ?").bind(id), log(db, "removeScore", { player, date })]);
     return getData(db);

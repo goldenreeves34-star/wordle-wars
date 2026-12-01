@@ -226,17 +226,16 @@ function sendReminders() {
   try { sendPushes_(); } catch (e) { console.error(e); }
   const list = remindList_();
   const url = APP_URL;
-  const num = list.n.toLocaleString('en-US');
   list.players.forEach(function (p) {
     const name = p.name;
     MailApp.sendEmail({
       to: p.email,
-      subject: 'Wordle Wars: log Wordle ' + num,
-      body: 'Hi ' + name + ', you haven\'t logged today\'s Wordle (' + num + ') yet. ' +
-        'A day you don\'t log counts as 7 once midnight hits.\n\nLog it here: ' + url,
-      htmlBody: '<p>Hi ' + name + ',</p><p>You haven\'t logged today\'s Wordle (' + num + ') yet. ' +
-        'A day you don\'t log counts as 7 once midnight hits.</p>' +
-        '<p><a href="' + url + '">Log your score</a></p>',
+      subject: 'Wordle Wars: play today\'s Wordle',
+      body: 'Hi ' + name + ', you haven\'t played today\'s Wordle yet. ' +
+        'A day you don\'t play counts as 7 once midnight hits.\n\nPlay it here: ' + url,
+      htmlBody: '<p>Hi ' + name + ',</p><p>You haven\'t played today\'s Wordle yet. ' +
+        'A day you don\'t play counts as 7 once midnight hits.</p>' +
+        '<p><a href="' + url + '">Play today\'s Wordle</a></p>',
       name: 'Wordle Wars'
     });
   });
