@@ -216,7 +216,7 @@ test("a member who isn't admin can't use any admin tool", async () => {
   await api("cat", "joinGroup", (await api("bob", "getData", g)).body.invite);
   await api("ann", "joinGroup", (await api("bob", "getData", g)).body.invite);
   await api("bob", "groupAdmin", g, "approve", "cat");
-  for (const [op, target, value] of [["approve", "ann"], ["decline", "ann"], ["remove", "bob"], ["makeAdmin", "cat"], ["rename", "", "Hacked"], ["newCode"], ["students", "", true], ["period", "", "week"], ["delete"]]) {
+  for (const [op, target, value] of [["approve", "ann"], ["decline", "ann"], ["remove", "bob"], ["makeAdmin", "cat"], ["rename", "", "Hacked"], ["newCode"], ["students", "", true], ["recap", "", false], ["roast", "", "unhinged"], ["period", "", "week"], ["delete"]]) {
     const r = await api("cat", "groupAdmin", g, op, target, value);
     assert.equal(r.body.error, "Only this group's admin can do that.", op);
   }
@@ -372,4 +372,18 @@ test("chat pushes: off by default, only to members who turned them on (not the s
   await api("cat", "chatPushSet", 80, false); db.raw.exec("UPDATE groups SET chat_pushed = '' WHERE id = 80");
   await api("bob", "chatPost", 80, "turned off");
   assert.equal(await note("cat"), null);
+});
+
+// ---------- Weekly recap settings (prompt 4) ----------
+test("recap is on and clean by default; the admin sets roast level; students groups are always clean", async () => {
+  db.raw.exec(`INSERT INTO groups (id, name, created_by, created_at, invite) VALUES (90, 'Recap Crew', 'bob', '2026-11-02T12:00:00Z', 'aaaaaaaaaaaaaaaaaaaa0090');
+    INSERT INTO memberships (group_id, player_id, role, status, joined, founding) VALUES (90, 'bob', 'admin', 'active', '2026-11-02', 0);`);
+  let d = (await api("bob", "getData", 90)).body;
+  assert.equal(d.recap, true); assert.equal(d.roast, "clean");
+  assert.equal((await api("bob", "groupAdmin", 90, "roast", "", "unhinged")).body.roast, "unhinged");
+  assert.equal((await api("bob", "groupAdmin", 90, "roast", "", "savage")).body.error, "Pick clean, spicy or unhinged.");
+  assert.equal((await api("bob", "groupAdmin", 90, "recap", "", false)).body.recap, false);
+  d = (await api("bob", "groupAdmin", 90, "students", "", true)).body;
+  assert.equal(d.roast, "clean"); // students wins
+  assert.deepEqual(JSON.parse(db.raw.prepare("SELECT settings FROM groups WHERE id = 90").get().settings), { roast: "unhinged", recap: false, students: true });
 });

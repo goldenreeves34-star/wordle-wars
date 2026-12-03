@@ -286,6 +286,7 @@ const TALK_MAX = 500; // a chat message
 const TRIAL_START = "2026-11-25", CUTOVER = "2026-12-01";
 // Champ periods a group can pick (Dec 3, 2026). Weeks run Monday to Sunday; two-week blocks are fixed, from Monday Nov 30, 2026.
 const KINDS = [["month","Monthly"],["week","Weekly"],["2week","Every two weeks"]];
+const ROASTS = [["clean","Clean"],["spicy","Spicy"],["unhinged","Unhinged"]];
 function newWay(){ return todayStr() >= CUTOVER; }
 function myPlayer(){ const a = state.acct; return a && a.signedIn && a.status === "approved" && a.player ? a.player : null; }
 const CROWN = '<svg class="crown" viewBox="0 0 16 12" aria-hidden="true"><path fill="currentColor" d="M1 11h14l-1-8-3.5 3L8 1 5.5 6 2 3z"/></svg>';
@@ -293,7 +294,7 @@ const CROWN = '<svg class="crown" viewBox="0 0 16 12" aria-hidden="true"><path f
 const state = {
 ready:false, view:"play", profileId:null,
 players:{}, scores:[], adj:[], champs:{}, talk:[], start:"",
-group: Number(recall("ww_group")) || null, groups:null, asks:[], gname:"", role:"", invite:"", requests:[], periods:[], students:false,
+group: Number(recall("ww_group")) || null, groups:null, asks:[], gname:"", role:"", invite:"", requests:[], periods:[], students:false, recap:true, roast:"clean",
 gForm:{name:"", kind:"month"}, gArm:null, renameDraft:"",
 loaded:{players:false, scores:false, adjustments:false, champions:false},
 stale:false, error:null,
@@ -762,7 +763,7 @@ if(!active.some(g => g.id === state.group)) setGroup(active.length ? active[0].i
 }
 function setGroup(id){
 state.group = id; store("ww_group", id == null ? null : String(id));
-Object.assign(state, {players:{}, scores:[], adj:[], champs:{}, talk:[], chat:[], chatLoaded:false, trial:[], start:"", gname:"", role:"", invite:"", requests:[], periods:[], students:false, ready:false, error:null, gArm:null, renameDraft:""});
+Object.assign(state, {players:{}, scores:[], adj:[], champs:{}, talk:[], chat:[], chatLoaded:false, trial:[], start:"", gname:"", role:"", invite:"", requests:[], periods:[], students:false, recap:true, roast:"clean", ready:false, error:null, gArm:null, renameDraft:""});
 Object.keys(state.loaded).forEach(k => state.loaded[k] = false);
 if(id != null) refresh();
 }
@@ -795,7 +796,7 @@ state.gArm = null;
 if(op === "delete"){ await loadGroups(); setGroup(((state.groups || []).find(x => x.status === "active") || {}).id ?? null); go("board"); toast("Group deleted."); return; }
 apply(r);
 if(op === "rename"){ state.renameDraft = ""; await loadGroups(); }
-toast({approve:"They're in.", decline:"Declined.", remove:"Removed from the group.", makeAdmin:"They're an admin now.", rename:"Renamed.", newCode:"New link made. The old one stopped working.", students:"Saved.", period:"Saved."}[op] || "Saved.");
+toast({approve:"They're in.", decline:"Declined.", remove:"Removed from the group.", makeAdmin:"They're an admin now.", rename:"Renamed.", newCode:"New link made. The old one stopped working.", students:"Saved.", recap:"Saved.", roast:"Saved.", period:"Saved."}[op] || "Saved.");
 }catch(e){ writeFailed(e); }
 render();
 }
@@ -1066,6 +1067,9 @@ const settings = admin ? `<section class="card"><h2>Group settings</h2>
 <div class="chips" role="group" aria-labelledby="gp-l">${KINDS.map(([k,l]) => `<button class="chip" data-action="gop" data-op="period" data-v="${k}" aria-pressed="${last.kind === k}">${l}</button>`).join("")}</div>
 ${soon || `<p class="note">${state.start === t ? "Today, the group's first day, a change starts right away. After that it waits until the current period ends." : "A change waits until the current period ends, never mid-race."}</p>`}</div>
 <label class="check"><input type="checkbox" data-action="gop" data-op="students" ${state.students ? "checked" : ""}> <span><strong>Students in this group</strong><br><span class="note">Keeps this group's chat and weekly recap clean, whatever other settings say.</span></span></label>
+<label class="check"><input type="checkbox" data-action="gop" data-op="recap" ${state.recap ? "checked" : ""}> <span><strong>Weekly recap in the chat</strong><br><span class="note">The Announcer posts a recap here every Monday morning, and crowns each champ.</span></span></label>
+${state.recap ? `<div class="field"><span class="lbl" id="gr-l">Recap roast level</span>
+${state.students ? `<p class="note">Clean. Students in this group keeps the recap clean.</p>` : `<div class="chips" role="group" aria-labelledby="gr-l">${ROASTS.map(([k,l]) => `<button class="chip" data-action="gop" data-op="roast" data-v="${k}" aria-pressed="${state.roast === k}">${l}</button>`).join("")}</div>`}</div>` : ""}
 </section>` : "";
 const del = admin && state.group !== 1 ? (arm === "delete2"
 ? `<button class="btn" style="background:var(--miss)" data-action="gop" data-op="delete">Last chance: delete ${esc(state.gname)} for good</button>`
@@ -1320,7 +1324,7 @@ render();
 function apply(data){
 if(!data || data.group !== state.group) return; // an answer for a group this phone just switched away from
 state.gname = data.name || ""; state.role = data.role || ""; state.invite = data.invite || ""; state.requests = data.requests || [];
-state.periods = data.periods || []; state.students = !!data.students;
+state.periods = data.periods || []; state.students = !!data.students; state.recap = data.recap !== false; state.roast = data.roast || "clean";
 const o = {}; (data.players || []).forEach(p => o[p.id] = p); state.players = o;
 state.scores = data.scores || [];
 state.adj = data.adj || [];
@@ -1371,7 +1375,7 @@ else if(a === "gkind"){ state.gForm.kind = b.dataset.k; render(); }
 else if(a === "creategroup") createGroup();
 else if(a === "share") shareInvite();
 else if(a === "garm"){ state.gArm = b.dataset.arm; render(); }
-else if(a === "gop") groupOp(b.dataset.op, b.dataset.id, b.dataset.op === "students" ? b.checked : b.dataset.op === "rename" ? state.renameDraft.trim() : b.dataset.v);
+else if(a === "gop") groupOp(b.dataset.op, b.dataset.id, b.dataset.op === "students" || b.dataset.op === "recap" ? b.checked : b.dataset.op === "rename" ? state.renameDraft.trim() : b.dataset.v);
 else if(a === "leave") leaveGroup();
 else if(a === "askdo") askDo(b.dataset.op, Number(b.dataset.g), b.dataset.id);
 });
