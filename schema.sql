@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS groups (
   name TEXT NOT NULL,
   created_by TEXT NOT NULL DEFAULT '', -- player id
   created_at TEXT NOT NULL,          -- ISO; its Central date is the group's start: days before it count for nobody
-  settings TEXT NOT NULL DEFAULT '{}', -- JSON: periods [{from yyyy-mm-dd, kind month|week|2week}] (champ period changes, each from the day it takes effect), students (true = keep chat and recap clean), recap (false = no Monday recap; on by default), roast (clean|spicy|unhinged, default clean; students groups are always clean)
+  settings TEXT NOT NULL DEFAULT '{}', -- JSON: periods [{from yyyy-mm-dd, kind month|week|2week}] (champ period changes, each from the day it takes effect), students (ignored since Dec 3, 2026; the setting was removed), recap (false = no Monday recap; on by default), roast (clean|spicy|unhinged, default clean)
   invite TEXT NOT NULL DEFAULT '',     -- the invite link's code (24 hex); a new code kills the old link (migrations/0002_invites.sql)
   chat_pushed TEXT NOT NULL DEFAULT '' -- when this group's last chat push went out (one a minute at most; migrations/0004_chat_push.sql)
 );

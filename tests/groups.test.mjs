@@ -216,7 +216,7 @@ test("a member who isn't admin can't use any admin tool", async () => {
   await api("cat", "joinGroup", (await api("bob", "getData", g)).body.invite);
   await api("ann", "joinGroup", (await api("bob", "getData", g)).body.invite);
   await api("bob", "groupAdmin", g, "approve", "cat");
-  for (const [op, target, value] of [["approve", "ann"], ["decline", "ann"], ["remove", "bob"], ["makeAdmin", "cat"], ["rename", "", "Hacked"], ["newCode"], ["students", "", true], ["recap", "", false], ["roast", "", "unhinged"], ["period", "", "week"], ["delete"]]) {
+  for (const [op, target, value] of [["approve", "ann"], ["decline", "ann"], ["remove", "bob"], ["makeAdmin", "cat"], ["rename", "", "Hacked"], ["newCode"], ["recap", "", false], ["roast", "", "unhinged"], ["period", "", "week"], ["delete"]]) {
     const r = await api("cat", "groupAdmin", g, op, target, value);
     assert.equal(r.body.error, "Only this group's admin can do that.", op);
   }
@@ -225,11 +225,11 @@ test("a member who isn't admin can't use any admin tool", async () => {
   assert.equal(db.raw.prepare("SELECT name FROM groups WHERE id = ?").get(g).name, "Admin Test");
 });
 
-test("rename, students setting, and a champ period change waits for the next period", async () => {
+test("rename, and a champ period change waits for the next period", async () => {
   db.raw.exec(`INSERT INTO groups (id, name, created_by, created_at, invite) VALUES (50, 'Old', 'bob', '2026-11-02T12:00:00Z', 'c50');
     INSERT INTO memberships (group_id, player_id, role, status, joined, founding) VALUES (50, 'bob', 'admin', 'active', '2026-11-02', 0);`);
   assert.equal((await api("bob", "groupAdmin", 50, "rename", "", "New Name")).body.name, "New Name");
-  assert.equal((await api("bob", "groupAdmin", 50, "students", "", true)).body.students, true);
+  assert.equal((await api("bob", "groupAdmin", 50, "students", "", true)).body.error, "Not found."); // the Students setting is gone (Dec 3)
   const r = await api("bob", "groupAdmin", 50, "period", "", "week");
   const end = new Date(Date.UTC(+t.slice(0, 4), +t.slice(5, 7), 1)).toISOString().slice(0, 10); // the 1st of next month
   assert.deepEqual(r.body.periods, [{ from: "2026-11-02", kind: "month" }, { from: end, kind: "week" }]);
@@ -344,10 +344,9 @@ test("chat: oldest first, send, delete your own, admin deletes any, Announcer ke
   const left = (await api("bob", "chatDelete", 70, "old1")).body.chat.map(x => x.id);
   assert.ok(!left.includes("old1") && left.includes("ann1"));
   assert.match(db.raw.prepare("SELECT detail FROM history WHERE action = 'chatDelete' ORDER BY id DESC").get().detail, /"by":"bob".*"text":"first"/);
-  // "Students in this group" keeps it clean.
-  await api("bob", "groupAdmin", 70, "students", "", true);
-  assert.equal((await api("cat", "chatPost", 70, "what the hell")).body.error, "This group keeps it clean. Try that another way.");
-  assert.equal((await api("cat", "chatPost", 70, "hello there")).status, 200);
+  // An old stored students flag is ignored: the chat doesn't filter words.
+  db.raw.exec(`UPDATE groups SET settings = '{"students":true}' WHERE id = 70`);
+  assert.equal((await api("cat", "chatPost", 70, "what the hell")).status, 200);
 });
 
 // ---------- Chat push notifications (prompt 3, Part B) ----------
@@ -376,7 +375,7 @@ test("chat pushes: off by default, only to members who turned them on (not the s
 });
 
 // ---------- Weekly recap settings (prompt 4) ----------
-test("recap is on and clean by default; the admin sets roast level; students groups are always clean", async () => {
+test("recap is on and clean by default; the admin sets roast level; an old students flag is ignored", async () => {
   db.raw.exec(`INSERT INTO groups (id, name, created_by, created_at, invite) VALUES (90, 'Recap Crew', 'bob', '2026-11-02T12:00:00Z', 'aaaaaaaaaaaaaaaaaaaa0090');
     INSERT INTO memberships (group_id, player_id, role, status, joined, founding) VALUES (90, 'bob', 'admin', 'active', '2026-11-02', 0);`);
   let d = (await api("bob", "getData", 90)).body;
@@ -384,9 +383,9 @@ test("recap is on and clean by default; the admin sets roast level; students gro
   assert.equal((await api("bob", "groupAdmin", 90, "roast", "", "unhinged")).body.roast, "unhinged");
   assert.equal((await api("bob", "groupAdmin", 90, "roast", "", "savage")).body.error, "Pick clean, spicy or unhinged.");
   assert.equal((await api("bob", "groupAdmin", 90, "recap", "", false)).body.recap, false);
-  d = (await api("bob", "groupAdmin", 90, "students", "", true)).body;
-  assert.equal(d.roast, "clean"); // students wins
-  assert.deepEqual(JSON.parse(db.raw.prepare("SELECT settings FROM groups WHERE id = 90").get().settings), { roast: "unhinged", recap: false, students: true });
+  db.raw.exec(`UPDATE groups SET settings = '{"roast":"unhinged","recap":false,"students":true}' WHERE id = 90`);
+  d = (await api("bob", "getData", 90)).body;
+  assert.equal(d.roast, "unhinged"); assert.equal(d.students, undefined);
 });
 
 // ---------- Red badge for chat (prompt 4) ----------

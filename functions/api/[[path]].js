@@ -4,7 +4,7 @@
 // getData, chatGet, chatPost, chatDelete, chatPushSet, adminList, adminApprove, adminKick, pushOn, pushOff, pushTest.
 // Groups (Dec 3, 2026): getData and the chat calls take a group id first and refuse anyone who isn't an active member of it.
 // myGroups (with the join requests for every group the player admins), createGroup, joinGroup (invite code), leaveGroup,
-// and groupAdmin (the group admin's tools: approve, decline, remove, makeAdmin, rename, newCode, students, recap, roast, period, delete).
+// and groupAdmin (the group admin's tools: approve, decline, remove, makeAdmin, rename, newCode, recap, roast, period, delete).
 // Same rules and answer shapes as the old Apps Script, so the page only swapped its call() helper.
 // Key-protected (header x-key = secret WW_KEY): GET /api/remind (who gets tonight's 8 PM email, on unless they opted out; goes to the reminder email or else the sign-in email; the Apps Script sends it),
 // POST /api/push/send (8 PM push to phones whose player hasn't logged or played today; the Apps Script triggers it),
@@ -40,8 +40,6 @@ function checkDate(date) {
   const start = y < first ? y : first;
   if (date > t || date < start) throw new Oops("You can only log days from this month.");
 }
-// "Students in this group": the chat refuses the obvious words.
-const DIRTY = /\b(f+u+c+k\w*|sh+i+t+\w*|bitch\w*|ass(hole)?|damn\w*|dick\w*|piss\w*|crap\w*|bastard\w*|hell|wtf|stfu|sex\w*|porn\w*)\b/i;
 const cleanTalk = text => String(text || "").replace(/[<>]/g, "").replace(/\r/g, "").trim().slice(0, TALK_MAX);
 const log = (db, action, detail) => db.prepare("INSERT INTO history (at, by, action, detail) VALUES (?, 'website', ?, ?)")
   .bind(new Date().toISOString(), action, JSON.stringify(detail));
@@ -170,7 +168,7 @@ async function needMember(c, group) {
 }
 
 // ---------- Group helpers ----------
-const ROASTS = ["clean", "spicy", "unhinged"]; // the weekly recap's roast level (prompt 4); "Students in this group" is always clean
+const ROASTS = ["clean", "spicy", "unhinged"]; // the weekly recap's roast level (prompt 4)
 const KINDS = ["month", "week", "2week"]; // champ periods: calendar month, Monday to Sunday, fixed two-week blocks from Mon Nov 30, 2026
 const startOf = g => new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(g.created_at));
 function settingsOf(g) { try { return JSON.parse(g.settings || "{}") || {}; } catch { return {}; } }
@@ -208,8 +206,8 @@ async function getData(c, group) {
   const role = (p.results.find(x => x.id === c.account.player) || {}).role;
   return {
     group: g, name: row.name, role, invite: row.invite,
-    periods: set.periods && set.periods.length ? set.periods : [{ from: start, kind: "month" }], students: !!set.students,
-    recap: set.recap !== false, roast: set.students ? "clean" : ROASTS.includes(set.roast) ? set.roast : "clean",
+    periods: set.periods && set.periods.length ? set.periods : [{ from: start, kind: "month" }],
+    recap: set.recap !== false, roast: ROASTS.includes(set.roast) ? set.roast : "clean",
     requests: role === "admin" ? rq.results : [],
     start,
     players: p.results.map(x => ({ id: x.id, name: x.name, order: Number(x.ord) || 99, remind: !!x.remind, joined: x.since, since: x.founding ? "" : x.since, role: x.role })),
@@ -481,8 +479,6 @@ const SESSION_ACTIONS = {
     const g = await needMember(c, group), a = c.account, date = today();
     text = cleanTalk(text);
     if (!text) throw new Oops("Type a message first.");
-    if (settingsOf(await c.db.prepare("SELECT settings FROM groups WHERE id = ?").bind(g).first()).students && DIRTY.test(text))
-      throw new Oops("This group keeps it clean. Try that another way.");
     await c.db.batch([talkStmt(c.db, g, a.player, date, text), log(c.db, "chatPost", { group: g, player: a.player, date, text })]);
     // Push to members who turned chat notifications on (not the sender), at most one push per group per minute.
     const now = new Date(), gate = await c.db.prepare("UPDATE groups SET chat_pushed = ? WHERE id = ? AND chat_pushed < ?")
@@ -604,9 +600,6 @@ const SESSION_ACTIONS = {
       steps.push(db.prepare("UPDATE groups SET name = ? WHERE id = ?").bind(value, g));
     } else if (op === "newCode") {
       steps.push(db.prepare("UPDATE groups SET invite = ? WHERE id = ?").bind(randHex(12), g)); // the old link stops working
-    } else if (op === "students") {
-      set.students = !!value; value = set.students;
-      steps.push(setSettings());
     } else if (op === "recap") {
       set.recap = !!value; value = set.recap; // the Monday recap in this group's chat (on unless turned off)
       steps.push(setSettings());
