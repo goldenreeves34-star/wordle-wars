@@ -809,9 +809,9 @@ ${st.games ? "" : '<p class="note">Days carried in from the group chat count tow
 ${titles.length ? `<div class="chips">${titles.map(c => `<span class="pill done" style="font-size:12px;padding:6px 10px">${esc(monthName(c.month, true))}</span>`).join("")}</div>` : '<p class="note">None yet.</p>'}
 </section>
 <section class="card"><h2>8 PM reminder</h2>
-<p class="note">If ${esc(p.name)} hasn't logged by 8 PM Central, an email reminder goes out. ${p.remind ? "<strong>Reminders are on.</strong>" : "Reminders are off."}</p>
+<p class="note">If ${esc(p.name)} hasn't played today's Wordle by 8 PM Central, an email reminder goes out to the email below, or the sign-in email if none is saved. ${p.remind ? "<strong>Reminders are on.</strong>" : "Reminders are off."}</p>
 <div class="field"><label for="email-${esc(id)}">Email</label>
-<input id="email-${esc(id)}" type="email" autocomplete="email" data-input="email" data-id="${esc(id)}" placeholder="${p.remind ? "Saved. Type a new one to change it" : "name@example.com"}" value="${esc(draft)}"></div>
+<input id="email-${esc(id)}" type="email" autocomplete="email" data-input="email" data-id="${esc(id)}" placeholder="${p.remind ? "Type an email to change where it goes" : "Optional: name@example.com"}" value="${esc(draft)}"></div>
 <div class="inline">
 <button class="btn small" data-action="remindon" data-id="${esc(id)}">${p.remind ? "Update email" : "Turn on reminders"}</button>
 ${p.remind ? `<button class="btn ghost" data-action="remindoff" data-id="${esc(id)}">Turn off</button>` : ""}
@@ -971,7 +971,6 @@ async function setReminder(id, on){
 const p = state.players[id]; if(!state.ready || !p) return;
 const draft = (state.emailDraft[id] || "").trim();
 const ok = v => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
-if(on && !p.remind && !ok(draft)){ toast("Enter an email address first."); return; }
 if(on && p.remind && !draft){ toast("Type the new email address first."); return; }
 if(draft && !ok(draft)){ toast("That email address doesn't look right."); return; }
 try{ apply(await call("setReminder", id, on, on ? draft : "")); state.emailDraft[id] = ""; toast(on ? "Reminders on. Check spam for the first one." : "Reminders off."); }

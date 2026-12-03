@@ -3,7 +3,7 @@
 // and (these also see the signed-in account) me, authEmail, authCode, authGoogle, logout, setName, practiceStart, dailyGet, dailyGuess,
 // talkPost, adminList, adminApprove, adminKick, pushOn, pushOff, pushTest.
 // Same rules and answer shapes as the old Apps Script, so the page only swapped its call() helper.
-// Key-protected (header x-key = secret WW_KEY): GET /api/remind (who gets tonight's 8 PM email; the Apps Script sends it),
+// Key-protected (header x-key = secret WW_KEY): GET /api/remind (who gets tonight's 8 PM email, on unless they opted out; goes to the reminder email or else the sign-in email; the Apps Script sends it),
 // POST /api/push/send (8 PM push to phones whose player hasn't logged or played today; the Apps Script triggers it),
 // POST /api/admin/import (copy everything from the old sheet) and GET /api/admin/compare (old answer vs new, row for row).
 import { ANSWERS, ALLOWED } from "../../lib/words.js";
@@ -428,7 +428,7 @@ const SESSION_ACTIONS = {
       const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 24) || "player";
       player = base; let k = 2;
       while (taken.includes(player)) { player = base + k; k++; }
-      steps.push(db.prepare("INSERT INTO players (id, name, ord, remind, email, joined) VALUES (?, ?, ?, 0, '', ?)").bind(player, name, taken.length + 1, today()));
+      steps.push(db.prepare("INSERT INTO players (id, name, ord, remind, email, joined) VALUES (?, ?, ?, 1, '', ?)").bind(player, name, taken.length + 1, today()));
     }
     steps.push(db.prepare("UPDATE accounts SET status = 'approved', player = ? WHERE id = ?").bind(player, a.id), log(db, "approve", { email: a.email, player }));
     await db.batch(steps);
@@ -494,7 +494,8 @@ async function pushDue(db, env) {
 async function remindList(db) {
   const t = today();
   const rows = (await db.prepare(
-    "SELECT id, name, email FROM players WHERE remind = 1 AND email <> '' AND id NOT IN (SELECT player FROM scores WHERE date = ?) ORDER BY rowid"
+    "SELECT id, name, email FROM (SELECT p.id, p.name, p.rowid AS r, COALESCE(NULLIF(p.email, ''), (SELECT a.email FROM accounts a WHERE a.player = p.id AND a.status = 'approved' ORDER BY a.created LIMIT 1), '') AS email" +
+    " FROM players p WHERE p.remind = 1 AND p.id NOT IN (SELECT player FROM scores WHERE date = ?)) WHERE email <> '' ORDER BY r"
   ).bind(t).all()).results;
   return { today: t, puzzle: puzzleOf(t), players: rows };
 }

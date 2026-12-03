@@ -3,7 +3,7 @@ CREATE TABLE IF NOT EXISTS players (
   id TEXT PRIMARY KEY,               -- slug, like "grammy"
   name TEXT NOT NULL,
   ord INTEGER NOT NULL DEFAULT 99,   -- the sheet's "order" column
-  remind INTEGER NOT NULL DEFAULT 0, -- 1 = gets the 8 PM email
+  remind INTEGER NOT NULL DEFAULT 0, -- 1 = gets the 8 PM email (everyone on since Dec 2, 2026; 0 = opted out). Blank email = use their sign-in email
   email TEXT NOT NULL DEFAULT '',
   joined TEXT NOT NULL DEFAULT ''    -- yyyy-mm-dd
 );
