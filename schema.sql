@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS groups (
   created_by TEXT NOT NULL DEFAULT '', -- player id
   created_at TEXT NOT NULL,          -- ISO; its Central date is the group's start: days before it count for nobody
   settings TEXT NOT NULL DEFAULT '{}', -- JSON: periods [{from yyyy-mm-dd, kind month|week|2week}] (champ period changes, each from the day it takes effect), students (true = keep chat and recap clean)
-  invite TEXT NOT NULL DEFAULT ''      -- the invite link's code (24 hex); a new code kills the old link (migrations/0002_invites.sql)
+  invite TEXT NOT NULL DEFAULT '',     -- the invite link's code (24 hex); a new code kills the old link (migrations/0002_invites.sql)
+  chat_pushed TEXT NOT NULL DEFAULT '' -- when this group's last chat push went out (one a minute at most; migrations/0004_chat_push.sql)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS groups_invite ON groups(invite);
 -- founding = 1: a member from before groups; their months count in full (missed days from the 1st), as they always did.
@@ -37,6 +38,7 @@ CREATE TABLE IF NOT EXISTS memberships (
   status TEXT NOT NULL DEFAULT 'pending', -- active or pending
   joined TEXT NOT NULL DEFAULT '',        -- yyyy-mm-dd
   founding INTEGER NOT NULL DEFAULT 0,
+  chat_push INTEGER NOT NULL DEFAULT 0,   -- 1 = this member gets a push for new chat messages in this group (off by default)
   PRIMARY KEY (group_id, player_id)
 );
 CREATE INDEX IF NOT EXISTS memberships_player ON memberships(player_id);

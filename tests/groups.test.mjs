@@ -26,7 +26,7 @@ const month = t.slice(0, 7), first = month + "-01";
 db.raw.exec(`
   INSERT INTO groups (id, name, created_by, created_at, invite) VALUES (1, 'Family', 'ann', '2026-10-01T12:00:00Z', 'a1'), (2, 'Station', 'bob', '${first}T12:00:00Z', 'b2');
   INSERT INTO players (id, name, joined) VALUES ('ann', 'Ann', '${first}'), ('bob', 'Bob', '${first}'), ('cat', 'Cat', '${first}'), ('dan', 'Dan', '${first}');
-  INSERT INTO memberships VALUES (1, 'ann', 'admin', 'active', '${first}', 1), (1, 'cat', 'member', 'active', '${first}', 1),
+  INSERT INTO memberships (group_id, player_id, role, status, joined, founding) VALUES (1, 'ann', 'admin', 'active', '${first}', 1), (1, 'cat', 'member', 'active', '${first}', 1),
     (2, 'bob', 'admin', 'active', '${first}', 0), (2, 'cat', 'member', 'active', '${t}', 0);
   INSERT INTO scores (id, player, puzzle, date, month, guesses) VALUES ('1_ann', 'ann', 1, '${first}', '${month}', 3),
     ('1_bob', 'bob', 1, '${first}', '${month}', 4), ('1_cat', 'cat', 1, '${first}', '${month}', 5), ('2_cat', 'cat', 2, '${t}', '${month}', 2);
@@ -227,7 +227,7 @@ test("a member who isn't admin can't use any admin tool", async () => {
 
 test("rename, students setting, and a champ period change waits for the next period", async () => {
   db.raw.exec(`INSERT INTO groups (id, name, created_by, created_at, invite) VALUES (50, 'Old', 'bob', '2026-11-02T12:00:00Z', 'c50');
-    INSERT INTO memberships VALUES (50, 'bob', 'admin', 'active', '2026-11-02', 0);`);
+    INSERT INTO memberships (group_id, player_id, role, status, joined, founding) VALUES (50, 'bob', 'admin', 'active', '2026-11-02', 0);`);
   assert.equal((await api("bob", "groupAdmin", 50, "rename", "", "New Name")).body.name, "New Name");
   assert.equal((await api("bob", "groupAdmin", 50, "students", "", true)).body.students, true);
   const r = await api("bob", "groupAdmin", 50, "period", "", "week");
@@ -282,7 +282,7 @@ test("the family's monthly board and champs are unchanged", () => {
 // ---------- Fix list, Dec 3, 2026 ----------
 test("join requests: an admin gets every group's requests, a non-admin never sees any, and admin phones get a push note", async () => {
   db.raw.exec(`INSERT INTO groups (id, name, created_by, created_at, invite) VALUES (60, 'Req A', 'bob', '2026-11-02T12:00:00Z', 'aaaaaaaaaaaaaaaaaaaa0060'), (61, 'Req B', 'bob', '2026-11-02T12:00:00Z', 'aaaaaaaaaaaaaaaaaaaa0061');
-    INSERT INTO memberships VALUES (60, 'bob', 'admin', 'active', '2026-11-02', 0), (61, 'bob', 'admin', 'active', '2026-11-02', 0), (61, 'ann', 'member', 'active', '2026-11-02', 0);
+    INSERT INTO memberships (group_id, player_id, role, status, joined, founding) VALUES (60, 'bob', 'admin', 'active', '2026-11-02', 0), (61, 'bob', 'admin', 'active', '2026-11-02', 0), (61, 'ann', 'member', 'active', '2026-11-02', 0);
     INSERT INTO push_subs (endpoint, player, at) VALUES ('https://fcm.googleapis.com/bob-phone', 'bob', 'x'), ('https://fcm.googleapis.com/ann-phone', 'ann', 'x');`);
   await api("cat", "joinGroup", "aaaaaaaaaaaaaaaaaaaa0060");
   await api("dan", "joinGroup", "aaaaaaaaaaaaaaaaaaaa0061");
@@ -328,7 +328,7 @@ test("a new account can't take a name already on the board (no new duplicate pla
 // ---------- Chat tab (prompt 3) ----------
 test("chat: oldest first, send, delete your own, admin deletes any, Announcer kept apart, B can't read A", async () => {
   db.raw.exec(`INSERT INTO groups (id, name, created_by, created_at, invite) VALUES (70, 'Chat A', 'bob', '2026-11-02T12:00:00Z', 'aaaaaaaaaaaaaaaaaaaa0070'), (71, 'Chat B', 'ann', '2026-11-02T12:00:00Z', 'aaaaaaaaaaaaaaaaaaaa0071');
-    INSERT INTO memberships VALUES (70, 'bob', 'admin', 'active', '2026-11-02', 0), (70, 'cat', 'member', 'active', '2026-11-02', 0), (70, 'dan', 'member', 'active', '2026-11-02', 0), (71, 'ann', 'admin', 'active', '2026-11-02', 0);
+    INSERT INTO memberships (group_id, player_id, role, status, joined, founding) VALUES (70, 'bob', 'admin', 'active', '2026-11-02', 0), (70, 'cat', 'member', 'active', '2026-11-02', 0), (70, 'dan', 'member', 'active', '2026-11-02', 0), (71, 'ann', 'admin', 'active', '2026-11-02', 0);
     INSERT INTO talk (id, player, date, puzzle, text, at, group_id, kind) VALUES ('old1', 'cat', '2026-11-03', 1, 'first', '2026-11-03T01:00:00Z', 70, 'player'), ('ann1', '', '2026-11-04', 1, 'Weekly recap', '2026-11-04T01:00:00Z', 70, 'announcer');`);
   assert.equal((await api("ann", "chatGet", 70)).body.error, "You're not in that group.");
   assert.deepEqual((await api("ann", "chatGet", 71)).body.chat, []);
@@ -348,4 +348,28 @@ test("chat: oldest first, send, delete your own, admin deletes any, Announcer ke
   await api("bob", "groupAdmin", 70, "students", "", true);
   assert.equal((await api("cat", "chatPost", 70, "what the hell")).body.error, "This group keeps it clean. Try that another way.");
   assert.equal((await api("cat", "chatPost", 70, "hello there")).status, 200);
+});
+
+// ---------- Chat push notifications (prompt 3, Part B) ----------
+test("chat pushes: off by default, only to members who turned them on (not the sender), one per group per minute", async () => {
+  db.raw.exec(`INSERT INTO groups (id, name, created_by, created_at, invite) VALUES (80, 'Push Crew', 'bob', '2026-11-02T12:00:00Z', 'aaaaaaaaaaaaaaaaaaaa0080');
+    INSERT INTO memberships (group_id, player_id, role, status, joined, founding) VALUES (80, 'bob', 'admin', 'active', '2026-11-02', 0), (80, 'cat', 'member', 'active', '2026-11-02', 0), (80, 'dan', 'member', 'active', '2026-11-02', 0);
+    INSERT INTO push_subs (endpoint, player, at) VALUES ('https://fcm.googleapis.com/cat-phone', 'cat', 'x'), ('https://fcm.googleapis.com/dan-phone', 'dan', 'x');`);
+  const note = async who => (await api(null, "pushNote", "https://fcm.googleapis.com/" + who + "-phone")).body.note;
+  assert.equal((await api("cat", "myGroups")).body.groups.find(g => g.id === 80).chat_push, 0);
+  await api("bob", "chatPost", 80, "nobody hears this");
+  assert.equal(await note("cat"), null);
+  assert.equal((await api("cat", "chatPushSet", 80, true)).body.groups.find(g => g.id === 80).chat_push, 1);
+  assert.equal((await api("ann", "chatPushSet", 80, true)).body.error, "You're not in that group.");
+  db.raw.exec("UPDATE groups SET chat_pushed = '' WHERE id = 80");
+  await api("bob", "chatPost", 80, "you up?");
+  await api("bob", "chatPost", 80, "second in the same minute"); // bundled: no second push
+  assert.equal(await note("cat"), "Bob in Push Crew: you up?");
+  assert.equal(await note("dan"), null); // left it off
+  await api("cat", "chatPost", 80, "me"); db.raw.exec("UPDATE groups SET chat_pushed = '' WHERE id = 80");
+  await api("cat", "chatPost", 80, "me again");
+  assert.equal(await note("cat"), null); // never to the sender
+  await api("cat", "chatPushSet", 80, false); db.raw.exec("UPDATE groups SET chat_pushed = '' WHERE id = 80");
+  await api("bob", "chatPost", 80, "turned off");
+  assert.equal(await note("cat"), null);
 });

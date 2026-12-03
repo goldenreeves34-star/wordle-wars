@@ -1,7 +1,7 @@
 // Wordle Wars API: the page's calls, backed by the D1 database "wordle-wars" (binding DB).
 // POST /api/<fn> with {args:[...]}: saveScore, saveTalk, removeScore, addPlayer, practiceGet, practiceGuess, pushNote,
 // and (these also see the signed-in account) me, authEmail, authCode, authGoogle, logout, setName, setReminder, practiceStart, dailyGet, dailyGuess,
-// getData, chatGet, chatPost, chatDelete, adminList, adminApprove, adminKick, pushOn, pushOff, pushTest.
+// getData, chatGet, chatPost, chatDelete, chatPushSet, adminList, adminApprove, adminKick, pushOn, pushOff, pushTest.
 // Groups (Dec 3, 2026): getData and the chat calls take a group id first and refuse anyone who isn't an active member of it.
 // myGroups (with the join requests for every group the player admins), createGroup, joinGroup (invite code), leaveGroup,
 // and groupAdmin (the group admin's tools: approve, decline, remove, makeAdmin, rename, newCode, students, period, delete).
@@ -482,7 +482,25 @@ const SESSION_ACTIONS = {
     if (settingsOf(await c.db.prepare("SELECT settings FROM groups WHERE id = ?").bind(g).first()).students && DIRTY.test(text))
       throw new Oops("This group keeps it clean. Try that another way.");
     await c.db.batch([talkStmt(c.db, g, a.player, date, text), log(c.db, "chatPost", { group: g, player: a.player, date, text })]);
+    // Push to members who turned chat notifications on (not the sender), at most one push per group per minute.
+    const now = new Date(), gate = await c.db.prepare("UPDATE groups SET chat_pushed = ? WHERE id = ? AND chat_pushed < ?")
+      .bind(now.toISOString(), g, new Date(+now - 60e3).toISOString()).run();
+    if (gate.meta.changes) {
+      const [to, info] = await c.db.batch([
+        c.db.prepare("SELECT player_id FROM memberships WHERE group_id = ? AND status = 'active' AND chat_push = 1 AND player_id <> ?").bind(g, a.player),
+        c.db.prepare("SELECT (SELECT name FROM groups WHERE id = ?) AS gname, (SELECT name FROM players WHERE id = ?) AS pname").bind(g, a.player),
+      ]);
+      const i = info.results[0], body = (i.pname || "Someone") + " in " + i.gname + ": " + text;
+      if (to.results.length) await pushTo(c.db, c.env, to.results.map(x => x.player_id), body.length > 140 ? body.slice(0, 139) + "…" : body);
+    }
     return SESSION_ACTIONS.chatGet(c, g);
+  },
+
+  // Chat notifications for this group, on this player's phones with push on. Off by default.
+  async chatPushSet(c, group, on) {
+    const g = await needMember(c, group), a = c.account;
+    await c.db.batch([c.db.prepare("UPDATE memberships SET chat_push = ? WHERE group_id = ? AND player_id = ?").bind(on ? 1 : 0, g, a.player), log(c.db, "chatPush", { group: g, by: a.player, on: !!on })]);
+    return SESSION_ACTIONS.myGroups(c);
   },
 
   // A sender deletes their own message; the group's admin can delete any.
@@ -502,7 +520,7 @@ const SESSION_ACTIONS = {
   async myGroups(c) {
     const a = needPlayer(c);
     const [r, q] = await c.db.batch([
-      c.db.prepare("SELECT g.id, g.name, m.role, m.status FROM memberships m JOIN groups g ON g.id = m.group_id WHERE m.player_id = ? ORDER BY g.id").bind(a.player),
+      c.db.prepare("SELECT g.id, g.name, m.role, m.status, m.chat_push FROM memberships m JOIN groups g ON g.id = m.group_id WHERE m.player_id = ? ORDER BY g.id").bind(a.player),
       // Join requests waiting in every group this player admins (the page's pop-up and red count). Nobody else sees them.
       c.db.prepare("SELECT r.group_id AS grp, g.name AS gname, p.id, p.name FROM memberships me JOIN memberships r ON r.group_id = me.group_id AND r.status = 'pending' " +
         "JOIN groups g ON g.id = me.group_id JOIN players p ON p.id = r.player_id WHERE me.player_id = ? AND me.role = 'admin' AND me.status = 'active' ORDER BY r.rowid").bind(a.player),

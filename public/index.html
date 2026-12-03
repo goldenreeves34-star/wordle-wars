@@ -979,6 +979,7 @@ ${p.remind ? `<button class="btn ghost" data-action="remindoff" data-id="${esc(i
 </div>
 </section>` : ""}
 ${pushCard(id, p)}
+${id === myPlayer() ? chatPushCard() : ""}
 ${newWay() ? "" : `<button class="btn ghost" data-action="me" data-id="${esc(id)}" data-stay="1">${state.me === id ? "This phone logs as " + esc(p.name) : "This is me"}</button>`}`;
 }
 /* ---------- Groups: switcher, create, the group page ---------- */
@@ -1191,6 +1192,20 @@ else body = `<p class="note">At 8 PM Central, if ${esc(p.name)} hasn't logged or
 <div class="inline"><button class="btn small" data-action="pushon" data-id="${esc(id)}">Turn on push</button></div>`;
 return `<section class="card"><h2>Push reminder and red badge</h2>${body}</section>`;
 }
+// Chat notifications, per group, off by default. They go to this player's phones that have push on (the card above).
+function chatPushCard(){
+const list = (state.groups || []).filter(g => g.status === "active");
+if(!list.length) return "";
+return `<section class="card"><h2>Chat notifications</h2>
+<p class="note">A push when someone posts in a group's chat (one a minute at most). Needs push on for this phone, above.</p>
+<div class="glist">${list.map(g => `<div class="gopt" style="cursor:default"><span>${esc(g.name)}</span>
+<span class="chips"><button class="chip" data-action="chatpush" data-g="${g.id}" data-on="1" aria-pressed="${!!g.chat_push}">On</button><button class="chip" data-action="chatpush" data-g="${g.id}" data-on="" aria-pressed="${!g.chat_push}">Off</button></span></div>`).join("")}</div></section>`;
+}
+async function chatPushSet(g, on){
+try{ state.groups = (await call("chatPushSet", g, on)).groups; toast(on ? "Chat notifications on." : "Chat notifications off."); }
+catch(e){ writeFailed(e); }
+render();
+}
 function keyBytes(s){ const b = atob(s.replace(/-/g,"+").replace(/_/g,"/")); return Uint8Array.from(b, c => c.charCodeAt(0)); }
 async function pushSub(){ return (await navigator.serviceWorker.ready).pushManager.getSubscription(); }
 async function pushOn(id){
@@ -1318,6 +1333,7 @@ else if(a === "setname") setName();
 else if(a === "signout") signOut();
 else if(a === "chatpost") chatPost();
 else if(a === "chatdel") chatDelete(b.dataset.id);
+else if(a === "chatpush") chatPushSet(Number(b.dataset.g), !!b.dataset.on);
 else if(a === "approve") adminDo("adminApprove", b.dataset.id, (document.getElementById("ap-" + b.dataset.id) || {}).value || "");
 else if(a === "kickarm"){ state.kickArm = b.dataset.id; render(); }
 else if(a === "kick") adminDo("adminKick", b.dataset.id);
