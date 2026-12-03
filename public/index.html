@@ -581,7 +581,7 @@ return `<div class="tmsg${ann ? " ann" : ""}${!ann && x.player === me ? " mine" 
 <div class="thead"><strong>${ann ? "Announcer" : esc(pname(x.player))}</strong><span>${esc(chatTime(x.at))}</span><span style="margin-left:auto">${tools}</span></div>
 <p class="tbody">${esc(x.text)}</p></div>`;
 }).join("");
-return `${header()}${statusNote()}
+return `${header()}${statusNote()}${chatPushBar()}
 <section class="section"><h2>${esc(state.gname || "Group")} chat</h2>
 <div class="talk" id="chatlist">${list || `<p class="empty">${state.chatLoaded ? "Quiet in here. Somebody talk some trash." : "Loading…"}</p>`}</div></section>
 <section class="card chatbox">
@@ -1201,6 +1201,21 @@ return `<section class="card"><h2>Chat notifications</h2>
 <div class="glist">${list.map(g => `<div class="gopt" style="cursor:default"><span>${esc(g.name)}</span>
 <span class="chips"><button class="chip" data-action="chatpush" data-g="${g.id}" data-on="1" aria-pressed="${!!g.chat_push}">On</button><button class="chip" data-action="chatpush" data-g="${g.id}" data-on="" aria-pressed="${!g.chat_push}">Off</button></span></div>`).join("")}</div></section>`;
 }
+// The same setting as a button at the top of the Chat tab, for the group you're in.
+function chatPushBar(){
+const g = (state.groups || []).find(x => x.id === state.group && x.status === "active");
+if(!g || !myPlayer()) return "";
+if(!PUSH_OK) return `<p class="note">${IS_IOS && !IS_APP ? "For chat notifications, add Wordle Wars to your Home Screen first and open it from the icon." : "This browser can't do chat notifications."}</p>`;
+if(Notification.permission === "denied") return '<p class="note">Notifications are blocked. Turn them on in Settings, Notifications, Wordle Wars.</p>';
+return g.chat_push
+? `<button class="btn ghost" data-action="chatpush" data-g="${g.id}" data-on="">Chat notifications are on. Turn off</button>`
+: `<button class="btn" data-action="chatpush" data-g="${g.id}" data-on="1">Turn on chat notifications</button>`;
+}
+// Turning one on sets up push on this phone first if it isn't on yet (the permission ask stays first in the tap).
+async function chatPushTap(g, on){
+if(on && PUSH_OK && recall("ww_push") !== myPlayer() && !await pushOn(myPlayer())) return;
+chatPushSet(g, on);
+}
 async function chatPushSet(g, on){
 try{ state.groups = (await call("chatPushSet", g, on)).groups; toast(on ? "Chat notifications on." : "Chat notifications off."); }
 catch(e){ writeFailed(e); }
@@ -1210,6 +1225,7 @@ function keyBytes(s){ const b = atob(s.replace(/-/g,"+").replace(/_/g,"/")); ret
 async function pushSub(){ return (await navigator.serviceWorker.ready).pushManager.getSubscription(); }
 async function pushOn(id){
 if(!PUSH_OK) return;
+let ok = false;
 try{
 // Ask first, straight from the tap: iPhone only shows the permission prompt while the tap is still fresh.
 if(await Notification.requestPermission() !== "granted"){ toast("Push wasn't allowed."); render(); return; }
@@ -1218,9 +1234,10 @@ if(!key) throw new Error("Push isn't set up yet.");
 const reg = await navigator.serviceWorker.ready;
 const sub = (await reg.pushManager.getSubscription()) || await reg.pushManager.subscribe({userVisibleOnly:true, applicationServerKey:keyBytes(key)});
 await call("pushOn", id, sub.endpoint);
-store("ww_push", id); syncBadge(); toast("Push is on. Tap Send a test to check.");
+store("ww_push", id); syncBadge(); toast("Push is on. Tap Send a test to check."); ok = true;
 }catch(e){ writeFailed(e); }
 render();
+return ok;
 }
 // Pop-up asking this phone's player to turn on push (and the red badge): next open, then once a week until it's on.
 function maybeAskPush(){
@@ -1333,7 +1350,7 @@ else if(a === "setname") setName();
 else if(a === "signout") signOut();
 else if(a === "chatpost") chatPost();
 else if(a === "chatdel") chatDelete(b.dataset.id);
-else if(a === "chatpush") chatPushSet(Number(b.dataset.g), !!b.dataset.on);
+else if(a === "chatpush") chatPushTap(Number(b.dataset.g), !!b.dataset.on);
 else if(a === "approve") adminDo("adminApprove", b.dataset.id, (document.getElementById("ap-" + b.dataset.id) || {}).value || "");
 else if(a === "kickarm"){ state.kickArm = b.dataset.id; render(); }
 else if(a === "kick") adminDo("adminKick", b.dataset.id);
