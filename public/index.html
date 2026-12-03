@@ -264,13 +264,15 @@ return names.slice(0,-1).join(", ") + " and " + names[names.length-1];
 const TALK_MAX = 200;
 // The new way: today's Wordle logs its own score. Nov 25 to 30 is a test run with no crown; from Dec 1 it decides the month.
 const TRIAL_START = "2026-11-25", CUTOVER = "2026-12-01";
+// The group this page shows (Dec 3, 2026). The family is group 1; the group switcher comes later.
+const GROUP = 1;
 function newWay(){ return todayStr() >= CUTOVER; }
 function myPlayer(){ const a = state.acct; return a && a.signedIn && a.status === "approved" && a.player ? a.player : null; }
 const CROWN = '<svg class="crown" viewBox="0 0 16 12" aria-hidden="true"><path fill="currentColor" d="M1 11h14l-1-8-3.5 3L8 1 5.5 6 2 3z"/></svg>';
 /* ---------- State ---------- */
 const state = {
 ready:false, view:"play", profileId:null,
-players:{}, scores:[], adj:[], champs:{}, talk:[],
+players:{}, scores:[], adj:[], champs:{}, talk:[], start:"",
 loaded:{players:false, scores:false, adjustments:false, champions:false},
 stale:false, error:null,
 game:null,
@@ -287,7 +289,9 @@ function pname(id){ return (state.players[id] && state.players[id].name) || id; 
 /* ---------- Scoring ----------
 Lowest total guesses for the month wins. X counts as 7.
 Once a day is over, a day a player did not log counts as 7.
-An adjustment carries in a total for early days (scores from the group chat). */
+An adjustment carries in a total for early days (scores from the group chat).
+Groups (Dec 3, 2026): days before the group started count for nobody. Months stay calendar months.
+A member who joined after the month's counting started gets 6 for each day before their join day (p.since; blank for founding members). */
 function standings(m){
 const today = todayStr();
 const dates = monthDates(m);
@@ -300,6 +304,8 @@ if(!adj && !Object.keys(byDate).length) continue;
 let total = adj ? (Number(adj.total) || 0) : 0, logged = 0, missed = 0;
 const cells = [];
 for(const d of dates){
+if(state.start && d < state.start){ cells.push({d, k:"before"}); continue; }
+if(p.since && d < p.since){ total += 6; cells.push({d, k:"late"}); continue; }
 if(adj && adj.through && d <= adj.through){ cells.push({d, k:"carry"}); continue; }
 if(byDate[d] != null){ total += byDate[d]; logged++; cells.push({d, k:"score", g:byDate[d]}); }
 else if(d < today){ total += 7; missed++; cells.push({d, k:"miss"}); }
@@ -370,6 +376,7 @@ if(c.k === "score"){ if(c.g >= 7) return "c-x"; if(c.g === 6) return "c-6"; if(c
 if(c.k === "miss") return "c-miss";
 if(c.k === "carry") return "c-carry";
 if(c.k === "today") return "c-today";
+if(c.k === "late") return "c-6";
 return "";
 }
 function cellTitle(c){
@@ -377,6 +384,7 @@ const d = shortDay(c.d);
 if(c.k === "score") return d + ": " + (c.g >= 7 ? "X (7)" : c.g);
 if(c.k === "miss") return d + ": not logged (7)";
 if(c.k === "carry") return d + ": carried in from the group chat";
+if(c.k === "late") return d + ": before they joined (6)";
 if(c.k === "today") return d + ": today";
 return d;
 }
@@ -388,7 +396,7 @@ return `<header class="brand">${titleTiles()}
 </header>`;
 }
 function statusNote(){
-if(state.error) return `<div class="card"><p class="note warn">Couldn't reach the scoreboard. Check your connection, then close the app and open it again.</p></div>`;
+if(state.error) return `<div class="card"><p class="note warn">${state.error === true ? "Couldn't reach the scoreboard. Check your connection, then close the app and open it again." : esc(state.error)}</p></div>`;
 if(state.stale) return `<p class="note">Still reaching the scoreboard. Scores may be out of date.</p>`;
 return "";
 }
@@ -980,7 +988,7 @@ const draft = (state.emailDraft[id] || "").trim();
 const ok = v => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
 if(on && p.remind && !draft){ toast("Type the new email address first."); return; }
 if(draft && !ok(draft)){ toast("That email address doesn't look right."); return; }
-try{ apply(await call("setReminder", id, on, on ? draft : "")); state.emailDraft[id] = ""; toast(on ? "Reminders on. Check spam for the first one." : "Reminders off."); }
+try{ await call("setReminder", id, on, on ? draft : ""); refresh(); state.emailDraft[id] = ""; toast(on ? "Reminders on. Check spam for the first one." : "Reminders off."); }
 catch(e){ writeFailed(e); }
 render();
 }
@@ -1014,7 +1022,7 @@ toast("Signed out."); render();
 }
 async function talkPost(){
 const text = state.talkDraft.trim().slice(0, TALK_MAX); if(!text) return;
-try{ apply(await call("talkPost", text)); state.talkDraft = ""; toast("Trash talk posted. No take-backs."); }catch(e){ writeFailed(e); }
+try{ apply(await call("talkPost", GROUP, text)); state.talkDraft = ""; toast("Trash talk posted. No take-backs."); }catch(e){ writeFailed(e); }
 render();
 }
 async function loadAdmin(){
@@ -1031,6 +1039,7 @@ if(!data) return;
 const o = {}; (data.players || []).forEach(p => o[p.id] = p); state.players = o;
 state.scores = data.scores || [];
 state.adj = data.adj || [];
+state.start = data.start || "";
 state.talk = data.talk || [];
 state.trial = data.trial || [];
 const c = {}; (data.champs || []).forEach(x => c[x.id] = x); state.champs = c;
@@ -1103,8 +1112,8 @@ if(k){ e.preventDefault(); pressKey(k); }
 render();
 async function refresh(){
 if(state.saving) return;
-try{ apply(await call("getData")); }
-catch(e){ if(!state.ready) state.error = true; }
+try{ apply(await call("getData", GROUP)); }
+catch(e){ if(!state.ready) state.error = (e && e.message) || true; }
 render();
 }
 if("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});

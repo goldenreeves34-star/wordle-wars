@@ -1,7 +1,8 @@
 // Wordle Wars API: the page's calls, backed by the D1 database "wordle-wars" (binding DB).
-// POST /api/<fn> with {args:[...]}: getData, saveScore, saveTalk, removeScore, addPlayer, setReminder, practiceGet, practiceGuess,
+// POST /api/<fn> with {args:[...]}: saveScore, saveTalk, removeScore, addPlayer, setReminder, practiceGet, practiceGuess,
 // and (these also see the signed-in account) me, authEmail, authCode, authGoogle, logout, setName, practiceStart, dailyGet, dailyGuess,
-// talkPost, adminList, adminApprove, adminKick, pushOn, pushOff, pushTest.
+// getData, talkPost, adminList, adminApprove, adminKick, pushOn, pushOff, pushTest.
+// Groups (Dec 3, 2026): getData and talkPost take a group id first and refuse anyone who isn't an active member of it.
 // Same rules and answer shapes as the old Apps Script, so the page only swapped its call() helper.
 // Key-protected (header x-key = secret WW_KEY): GET /api/remind (who gets tonight's 8 PM email, on unless they opted out; goes to the reminder email or else the sign-in email; the Apps Script sends it),
 // POST /api/push/send (8 PM push to phones whose player hasn't logged or played today; the Apps Script triggers it),
@@ -43,11 +44,11 @@ const log = (db, action, detail) => db.prepare("INSERT INTO history (at, by, act
 async function playerExists(db, id) {
   return !!(await db.prepare("SELECT 1 FROM players WHERE id = ?").bind(id).first());
 }
-function talkStmt(db, player, date, text) {
+function talkStmt(db, group, player, date, text) {
   const at = new Date().toISOString();
   // OR IGNORE: a double tap in the same millisecond must not roll back the score saved with it.
-  return db.prepare("INSERT OR IGNORE INTO talk (id, player, date, puzzle, text, at) VALUES (?, ?, ?, ?, ?, ?)")
-    .bind(at + "_" + player, player, date, puzzleOf(date), text, at);
+  return db.prepare("INSERT OR IGNORE INTO talk (id, player, date, puzzle, text, at, group_id) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .bind(at + "_" + player, player, date, puzzleOf(date), text, at, group);
 }
 
 // Colors for a guess: g = right spot, y = in the word elsewhere, x = not in it (repeat letters handled like Wordle).
@@ -139,20 +140,38 @@ function needAdmin(c) {
   if (!c.account || c.account.email !== ADMIN) throw new Oops("Only Golden can do that.");
 }
 
-async function getData(db) {
-  const [p, s, a, c, t, d] = await db.batch([
-    db.prepare("SELECT * FROM players ORDER BY rowid"),
-    db.prepare("SELECT * FROM scores ORDER BY rowid"),
-    db.prepare("SELECT * FROM adjustments ORDER BY rowid"),
-    db.prepare("SELECT * FROM champions ORDER BY rowid"),
-    db.prepare("SELECT * FROM talk ORDER BY at DESC LIMIT 30"),
-    db.prepare("SELECT player, date, score FROM daily WHERE score IS NOT NULL AND date < ? ORDER BY date").bind(CUTOVER),
+// The signed-in player must be an active member of the group. A group that doesn't exist gets the same refusal,
+// so nobody can learn a group exists from its id.
+async function needMember(c, group) {
+  if (!c.account) throw new Oops("Sign in on the Play tab to see the Board.");
+  const a = needPlayer(c), g = Number(group);
+  const m = Number.isInteger(g) && await c.db.prepare("SELECT 1 FROM memberships WHERE group_id = ? AND player_id = ? AND status = 'active'").bind(g, a.player).first();
+  if (!m) throw new Oops("You're not in that group.");
+  return g;
+}
+
+// One group's Board, Champs, Players and talk: only its active members, and only their scores from the day they joined it
+// (founding members of the family group count from the start, as before groups). start: the day the group began (Central);
+// the page counts nothing before it, and 6 a day for a member's days before their join day (since).
+async function getData(c, group) {
+  const db = c.db, g = await needMember(c, group);
+  const mem = "JOIN memberships m ON m.player_id = x.player AND m.group_id = ?1 AND m.status = 'active'";
+  const [gr, p, s, a, ch, t, d] = await db.batch([
+    db.prepare("SELECT created_at FROM groups WHERE id = ?").bind(g),
+    db.prepare("SELECT p.*, m.joined AS since, m.founding FROM memberships m JOIN players p ON p.id = m.player_id WHERE m.group_id = ?1 AND m.status = 'active' ORDER BY p.rowid").bind(g),
+    db.prepare("SELECT x.* FROM scores x " + mem + " WHERE m.founding = 1 OR x.date >= m.joined ORDER BY x.rowid").bind(g),
+    db.prepare("SELECT * FROM adjustments WHERE group_id = ? ORDER BY rowid").bind(g),
+    db.prepare("SELECT * FROM champions WHERE group_id = ? ORDER BY rowid").bind(g),
+    db.prepare("SELECT * FROM talk WHERE group_id = ? ORDER BY at DESC LIMIT 30").bind(g),
+    db.prepare("SELECT x.player, x.date, x.score FROM daily x " + mem + " WHERE x.score IS NOT NULL AND x.date < ?2 ORDER BY x.date").bind(g, CUTOVER),
   ]);
   return {
-    players: p.results.map(x => ({ id: x.id, name: x.name, order: Number(x.ord) || 99, remind: !!x.remind, joined: x.joined })),
+    group: g,
+    start: new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(gr.results[0].created_at)),
+    players: p.results.map(x => ({ id: x.id, name: x.name, order: Number(x.ord) || 99, remind: !!x.remind, joined: x.since, since: x.founding ? "" : x.since })),
     scores: s.results.map(x => ({ id: x.id, player: x.player, puzzle: x.puzzle, date: x.date, month: x.month, guesses: x.guesses })),
     adj: a.results.map(x => ({ player: x.player, month: x.month, total: Number(x.total) || 0, through: x.through })),
-    champs: c.results.map(x => ({ id: x.month, players: String(x.players).split(",").map(v => v.trim().toLowerCase()).filter(String), total: x.total == null ? null : Number(x.total) })),
+    champs: ch.results.map(x => ({ id: x.month, players: String(x.players).split(",").map(v => v.trim().toLowerCase()).filter(String), total: x.total == null ? null : Number(x.total) })),
     talk: t.results.map(x => ({ id: x.id, player: x.player, date: x.date, puzzle: x.puzzle, text: x.text, at: x.at })),
     trial: d.results.map(x => ({ player: x.player, date: x.date, guesses: x.score })),
     today: today(),
@@ -160,8 +179,6 @@ async function getData(db) {
 }
 
 const ACTIONS = {
-  getData: db => getData(db),
-
   async saveScore(db, player, date, guesses, talk) {
     player = String(player); date = String(date); guesses = Number(guesses);
     if (!(await playerExists(db, player))) throw new Oops("Pick your name first.");
@@ -175,9 +192,9 @@ const ACTIONS = {
         .bind(id, player, n, date, date.slice(0, 7), guesses, new Date().toISOString()),
       log(db, "saveScore", { player, date, guesses }),
     ];
-    if (text) steps.push(talkStmt(db, player, date, text), log(db, "saveTalk", { player, date, text }));
+    if (text) steps.push(talkStmt(db, 1, player, date, text), log(db, "saveTalk", { player, date, text }));
     await db.batch(steps);
-    return getData(db);
+    return { ok: true };
   },
 
   async saveTalk(db, player, text) {
@@ -186,8 +203,8 @@ const ACTIONS = {
     if (!(await playerExists(db, player))) throw new Oops("Pick your name first.");
     if (!text) throw new Oops("Type some trash talk first.");
     const date = today();
-    await db.batch([talkStmt(db, player, date, text), log(db, "saveTalk", { player, date, text })]);
-    return getData(db);
+    await db.batch([talkStmt(db, 1, player, date, text), log(db, "saveTalk", { player, date, text })]);
+    return { ok: true };
   },
 
   async removeScore(db, player, date) {
@@ -196,7 +213,7 @@ const ACTIONS = {
     if (today() >= CUTOVER) throw new Oops("Scores log themselves now.");
     const id = puzzleOf(date) + "_" + player;
     await db.batch([db.prepare("DELETE FROM scores WHERE id = ?").bind(id), log(db, "removeScore", { player, date })]);
-    return getData(db);
+    return { ok: true };
   },
 
   async addPlayer(db, name) {
@@ -212,7 +229,7 @@ const ACTIONS = {
       db.prepare("INSERT INTO players (id, name, ord, remind, email, joined) VALUES (?, ?, ?, 0, '', ?)").bind(id, name, taken.length + 1, today()),
       log(db, "addPlayer", { id, name }),
     ]);
-    return getData(db);
+    return { ok: true };
   },
 
   // Practice Wordle: anyone, unlimited, never touches the scoreboard (practiceStart is in SESSION_ACTIONS).
@@ -244,7 +261,7 @@ const ACTIONS = {
       ? (email ? db.prepare("UPDATE players SET remind = 1, email = ? WHERE id = ?").bind(email, id) : db.prepare("UPDATE players SET remind = 1 WHERE id = ?").bind(id))
       : db.prepare("UPDATE players SET remind = 0, email = '' WHERE id = ?").bind(id);
     await db.batch([stmt, log(db, "setReminder", { id, on: !!on })]);
-    return getData(db);
+    return { ok: true };
   },
 };
 
@@ -392,12 +409,14 @@ const SESSION_ACTIONS = {
     return { marks: v.rows[rows.length - 1].m, status: v.status, ...(v.answer ? { answer: v.answer } : {}) };
   },
 
-  async talkPost(c, text) {
-    const a = needPlayer(c), date = today();
+  getData: (c, group) => getData(c, group),
+
+  async talkPost(c, group, text) {
+    const g = await needMember(c, group), a = c.account, date = today();
     text = cleanTalk(text);
     if (!text) throw new Oops("Type some trash talk first.");
-    await c.db.batch([talkStmt(c.db, a.player, date, text), log(c.db, "saveTalk", { player: a.player, date, text })]);
-    return getData(c.db);
+    await c.db.batch([talkStmt(c.db, g, a.player, date, text), log(c.db, "saveTalk", { group: g, player: a.player, date, text })]);
+    return getData(c, g);
   },
 
   // ---------- Golden only ----------
@@ -431,6 +450,8 @@ const SESSION_ACTIONS = {
       steps.push(db.prepare("INSERT INTO players (id, name, ord, remind, email, joined) VALUES (?, ?, ?, 1, '', ?)").bind(player, name, taken.length + 1, today()));
     }
     steps.push(db.prepare("UPDATE accounts SET status = 'approved', player = ? WHERE id = ?").bind(player, a.id), log(db, "approve", { email: a.email, player }));
+    // Until groups have their own join requests, Golden's approval puts the player in the family group (group 1).
+    steps.push(db.prepare("INSERT OR IGNORE INTO memberships (group_id, player_id, role, status, joined, founding) VALUES (1, ?, 'member', 'active', ?, 0)").bind(player, today()));
     await db.batch(steps);
     return SESSION_ACTIONS.adminList(c);
   },
@@ -448,7 +469,7 @@ const SESSION_ACTIONS = {
       log(db, "kick", { email: a.email, player: a.player }),
     ];
     if (a.player) for (const t of ["scores", "daily", "talk", "adjustments"]) steps.push(db.prepare("DELETE FROM " + t + " WHERE player = ?").bind(a.player));
-    if (a.player) steps.push(db.prepare("DELETE FROM players WHERE id = ?").bind(a.player));
+    if (a.player) steps.push(db.prepare("DELETE FROM memberships WHERE player_id = ?").bind(a.player), db.prepare("DELETE FROM players WHERE id = ?").bind(a.player));
     await db.batch(steps);
     return SESSION_ACTIONS.adminList(c);
   },

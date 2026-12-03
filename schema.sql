@@ -18,19 +18,42 @@ CREATE TABLE IF NOT EXISTS scores (
 );
 CREATE INDEX IF NOT EXISTS scores_date ON scores(date);
 CREATE INDEX IF NOT EXISTS scores_month ON scores(month, player);
+-- Groups (Dec 3, 2026, migrations/0001_groups.sql). The family is group 1. Scores stay per player: one daily score counts in every group.
+CREATE TABLE IF NOT EXISTS groups (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  created_by TEXT NOT NULL DEFAULT '', -- player id
+  created_at TEXT NOT NULL,          -- ISO; its Central date is the group's start: days before it count for nobody
+  settings TEXT NOT NULL DEFAULT '{}'  -- JSON
+);
+-- founding = 1: a member from before groups; their months count in full (missed days from the 1st), as they always did.
+-- Everyone else: days before joined never count in that group.
+CREATE TABLE IF NOT EXISTS memberships (
+  group_id INTEGER NOT NULL,
+  player_id TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'member',   -- admin or member
+  status TEXT NOT NULL DEFAULT 'pending', -- active or pending
+  joined TEXT NOT NULL DEFAULT '',        -- yyyy-mm-dd
+  founding INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (group_id, player_id)
+);
+CREATE INDEX IF NOT EXISTS memberships_player ON memberships(player_id);
 CREATE TABLE IF NOT EXISTS adjustments (
+  group_id INTEGER NOT NULL DEFAULT 1,
   player TEXT NOT NULL,
   month TEXT NOT NULL,
   total INTEGER NOT NULL DEFAULT 0,  -- carried-in total covering every day through "through"
   through TEXT NOT NULL DEFAULT '',
   note TEXT NOT NULL DEFAULT '',
-  PRIMARY KEY (player, month)
+  PRIMARY KEY (group_id, player, month)
 );
 CREATE TABLE IF NOT EXISTS champions (
-  month TEXT PRIMARY KEY,            -- yyyy-mm
+  group_id INTEGER NOT NULL DEFAULT 1,
+  month TEXT NOT NULL,               -- yyyy-mm
   players TEXT NOT NULL,             -- comma list of player ids
   total INTEGER,
-  note TEXT NOT NULL DEFAULT ''
+  note TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (group_id, month)
 );
 CREATE TABLE IF NOT EXISTS talk (
   id TEXT PRIMARY KEY,               -- "<at>_<player>"
@@ -38,9 +61,11 @@ CREATE TABLE IF NOT EXISTS talk (
   date TEXT NOT NULL,
   puzzle INTEGER NOT NULL,
   text TEXT NOT NULL,
-  at TEXT NOT NULL
+  at TEXT NOT NULL,
+  group_id INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS talk_at ON talk(at);
+CREATE INDEX IF NOT EXISTS talk_group ON talk(group_id, at);
 -- Practice Wordle games. The answer lives only here; the page only ever sees the colors. Rows older than 2 days are deleted when a new game starts.
 CREATE TABLE IF NOT EXISTS practice (
   id TEXT PRIMARY KEY,               -- random game id
