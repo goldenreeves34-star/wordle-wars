@@ -156,6 +156,7 @@ padding:15px 18px; border-radius:8px; background:var(--green); color:#fff; font:
 .pgrid{display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:10px}
 .pcard{all:unset; cursor:pointer; background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; display:flex; flex-direction:column; gap:10px}
 .pcard:focus-visible{outline:2px solid var(--ink); outline-offset:2px}
+.pcard .ntiles span{width:20px; height:20px; font-size:11px} /* six letters fit a half-width card */
 .pcard .stats{display:flex; gap:12px; font-size:13px; color:var(--muted); font-variant-numeric:tabular-nums}
 .pcard .stats b{color:var(--ink); font:800 15px var(--display)}
 /* Profile */
@@ -935,10 +936,10 @@ ${nameTiles(p.name, titles ? "g" : "", )}
 }).join("");
 return `${header()}${statusNote()}
 <section class="section"><h2>Players</h2><div class="pgrid">${cards || '<p class="note">No players yet.</p>'}</div></section>
-<section class="card"><h2>Add a player</h2>
+${newWay() ? `<p class="note">To add someone, send them this group's invite link: tap the group name at the top, then Invite.</p>` : `<section class="card"><h2>Add a player</h2>
 <div class="inline"><input id="addname" type="text" maxlength="20" autocomplete="off" placeholder="Name" data-input="addname" value="${esc(state.addName)}" aria-label="New player name">
 <button class="btn small" data-action="addplayer" ${state.addName.trim() ? "" : "disabled"}>Add</button></div>
-</section>`;
+</section>`}`;
 }
 function viewProfile(id){
 const p = state.players[id];
