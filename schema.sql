@@ -24,8 +24,10 @@ CREATE TABLE IF NOT EXISTS groups (
   name TEXT NOT NULL,
   created_by TEXT NOT NULL DEFAULT '', -- player id
   created_at TEXT NOT NULL,          -- ISO; its Central date is the group's start: days before it count for nobody
-  settings TEXT NOT NULL DEFAULT '{}'  -- JSON
+  settings TEXT NOT NULL DEFAULT '{}', -- JSON: periods [{from yyyy-mm-dd, kind month|week|2week}] (champ period changes, each from the day it takes effect), students (true = keep chat and recap clean)
+  invite TEXT NOT NULL DEFAULT ''      -- the invite link's code (24 hex); a new code kills the old link (migrations/0002_invites.sql)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS groups_invite ON groups(invite);
 -- founding = 1: a member from before groups; their months count in full (missed days from the 1st), as they always did.
 -- Everyone else: days before joined never count in that group.
 CREATE TABLE IF NOT EXISTS memberships (
@@ -49,10 +51,12 @@ CREATE TABLE IF NOT EXISTS adjustments (
 );
 CREATE TABLE IF NOT EXISTS champions (
   group_id INTEGER NOT NULL DEFAULT 1,
-  month TEXT NOT NULL,               -- yyyy-mm
+  month TEXT NOT NULL,               -- the period: yyyy-mm for a monthly champ, the start date yyyy-mm-dd for weekly and two-week champs
   players TEXT NOT NULL,             -- comma list of player ids
   total INTEGER,
   note TEXT NOT NULL DEFAULT '',
+  period_start TEXT NOT NULL DEFAULT '', -- the period's first and last day (yyyy-mm-dd)
+  period_end TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (group_id, month)
 );
 CREATE TABLE IF NOT EXISTS talk (

@@ -3,6 +3,8 @@
 // and (these also see the signed-in account) me, authEmail, authCode, authGoogle, logout, setName, practiceStart, dailyGet, dailyGuess,
 // getData, talkPost, adminList, adminApprove, adminKick, pushOn, pushOff, pushTest.
 // Groups (Dec 3, 2026): getData and talkPost take a group id first and refuse anyone who isn't an active member of it.
+// myGroups, createGroup, joinGroup (invite code), leaveGroup, and groupAdmin (the group admin's tools: approve, decline, remove,
+// makeAdmin, rename, newCode, students, period, delete).
 // Same rules and answer shapes as the old Apps Script, so the page only swapped its call() helper.
 // Key-protected (header x-key = secret WW_KEY): GET /api/remind (who gets tonight's 8 PM email, on unless they opted out; goes to the reminder email or else the sign-in email; the Apps Script sends it),
 // POST /api/push/send (8 PM push to phones whose player hasn't logged or played today; the Apps Script triggers it),
@@ -114,7 +116,9 @@ async function login(c, email, name) {
   const now = new Date(), steps = [];
   if (!a) {
     const p = await db.prepare("SELECT id, name FROM players WHERE lower(email) = ? AND id NOT IN (SELECT player FROM accounts) ORDER BY rowid").bind(email).first();
-    a = { id: randHex(12), email, name: p ? p.name : cleanName(name), player: p ? p.id : "", status: p || email === ADMIN ? "approved" : "pending" };
+    // No site-wide approval since Dec 3, 2026: a new account plays right away and counts only in groups that let it in.
+    a = { id: randHex(12), email, name: p ? p.name : cleanName(name), player: p ? p.id : "", status: "approved" };
+    if (!a.player && a.name) { const np = await newPlayer(db, a.name); a.player = np.id; steps.push(np.stmt); }
     steps.push(db.prepare("INSERT INTO accounts (id, email, name, player, status, created) VALUES (?, ?, ?, ?, ?, ?)")
       .bind(a.id, a.email, a.name, a.player, a.status, now.toISOString()), log(db, "signup", { email, player: a.player, status: a.status }));
   }
@@ -128,6 +132,14 @@ async function login(c, email, name) {
     "content-type": "application/json", "cache-control": "no-store",
     "set-cookie": `${COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=31536000`,
   } });
+}
+// A new player row for an account, with a unique slug id. Returns the id and the insert (to run in a batch).
+async function newPlayer(db, name) {
+  const taken = (await db.prepare("SELECT id FROM players").all()).results.map(r => r.id);
+  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 24) || "player";
+  let id = base, k = 2;
+  while (taken.includes(id)) { id = base + k; k++; }
+  return { id, stmt: db.prepare("INSERT INTO players (id, name, ord, remind, email, joined) VALUES (?, ?, ?, 1, '', ?)").bind(id, name, taken.length + 1, today()) };
 }
 function needPlayer(c) {
   const a = c.account;
@@ -150,25 +162,48 @@ async function needMember(c, group) {
   return g;
 }
 
+// ---------- Group helpers ----------
+const KINDS = ["month", "week", "2week"]; // champ periods: calendar month, Monday to Sunday, fixed two-week blocks from Mon Nov 30, 2026
+const startOf = g => new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(g.created_at));
+function settingsOf(g) { try { return JSON.parse(g.settings || "{}") || {}; } catch { return {}; } }
+// Last day of the calendar period of this kind that holds date d (same math as periodBounds in public/index.html).
+function periodEnd(kind, d) {
+  if (kind === "month") { const p = d.split("-").map(Number); return new Date(Date.UTC(p[0], p[1], 0)).toISOString().slice(0, 10); }
+  const n = kind === "week" ? 7 : 14, k = Math.floor((Date.parse(d) - Date.parse("2026-11-30")) / 864e5 / n);
+  return addDays("2026-11-30", k * n + n - 1);
+}
+// A group name: 2 to 30 characters, at least 2 letters or numbers, no links.
+function cleanGroupName(n) {
+  n = String(n || "").replace(/[<>]/g, "").replace(/\s+/g, " ").trim();
+  if (n.length < 2 || n.length > 30) throw new Oops("Give the group a name of 2 to 30 characters.");
+  if ((n.match(/[a-z0-9]/gi) || []).length < 2 || /https?:|www\.|\.(com|net|org|io|ly)\b/i.test(n) || /(.)\1{5,}/.test(n)) throw new Oops("Pick a real name for the group.");
+  return n;
+}
+
 // One group's Board, Champs, Players and talk: only its active members, and only their scores from the day they joined it
 // (founding members of the family group count from the start, as before groups). start: the day the group began (Central);
 // the page counts nothing before it, and 6 a day for a member's days before their join day (since).
 async function getData(c, group) {
   const db = c.db, g = await needMember(c, group);
   const mem = "JOIN memberships m ON m.player_id = x.player AND m.group_id = ?1 AND m.status = 'active'";
-  const [gr, p, s, a, ch, t, d] = await db.batch([
-    db.prepare("SELECT created_at FROM groups WHERE id = ?").bind(g),
-    db.prepare("SELECT p.*, m.joined AS since, m.founding FROM memberships m JOIN players p ON p.id = m.player_id WHERE m.group_id = ?1 AND m.status = 'active' ORDER BY p.rowid").bind(g),
+  const [gr, p, s, a, ch, t, d, rq] = await db.batch([
+    db.prepare("SELECT name, created_at, settings, invite FROM groups WHERE id = ?").bind(g),
+    db.prepare("SELECT p.*, m.joined AS since, m.founding, m.role FROM memberships m JOIN players p ON p.id = m.player_id WHERE m.group_id = ?1 AND m.status = 'active' ORDER BY p.rowid").bind(g),
     db.prepare("SELECT x.* FROM scores x " + mem + " WHERE m.founding = 1 OR x.date >= m.joined ORDER BY x.rowid").bind(g),
     db.prepare("SELECT * FROM adjustments WHERE group_id = ? ORDER BY rowid").bind(g),
     db.prepare("SELECT * FROM champions WHERE group_id = ? ORDER BY rowid").bind(g),
     db.prepare("SELECT * FROM talk WHERE group_id = ? ORDER BY at DESC LIMIT 30").bind(g),
     db.prepare("SELECT x.player, x.date, x.score FROM daily x " + mem + " WHERE x.score IS NOT NULL AND x.date < ?2 ORDER BY x.date").bind(g, CUTOVER),
+    db.prepare("SELECT p.id, p.name FROM memberships m JOIN players p ON p.id = m.player_id WHERE m.group_id = ? AND m.status = 'pending' ORDER BY m.rowid").bind(g),
   ]);
+  const row = gr.results[0], set = settingsOf(row), start = startOf(row);
+  const role = (p.results.find(x => x.id === c.account.player) || {}).role;
   return {
-    group: g,
-    start: new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(gr.results[0].created_at)),
-    players: p.results.map(x => ({ id: x.id, name: x.name, order: Number(x.ord) || 99, remind: !!x.remind, joined: x.since, since: x.founding ? "" : x.since })),
+    group: g, name: row.name, role, invite: row.invite,
+    periods: set.periods && set.periods.length ? set.periods : [{ from: start, kind: "month" }], students: !!set.students,
+    requests: role === "admin" ? rq.results : [],
+    start,
+    players: p.results.map(x => ({ id: x.id, name: x.name, order: Number(x.ord) || 99, remind: !!x.remind, joined: x.since, since: x.founding ? "" : x.since, role: x.role })),
     scores: s.results.map(x => ({ id: x.id, player: x.player, puzzle: x.puzzle, date: x.date, month: x.month, guesses: x.guesses })),
     adj: a.results.map(x => ({ player: x.player, month: x.month, total: Number(x.total) || 0, through: x.through })),
     champs: ch.results.map(x => ({ id: x.month, players: String(x.players).split(",").map(v => v.trim().toLowerCase()).filter(String), total: x.total == null ? null : Number(x.total) })),
@@ -351,15 +386,16 @@ const SESSION_ACTIONS = {
     } });
   },
 
-  // The name a new account wants on the board (before Golden links it to a player).
+  // The name a new account wants on the board: makes its player (no waiting for Golden since Dec 3, 2026).
   async setName(c, name) {
     const a = c.account;
     if (!a) throw new Oops("Sign in first.");
     if (a.player) throw new Oops("Your name is set by your player.");
     name = cleanName(name);
     if (!name) throw new Oops("Type a name first.");
-    await c.db.prepare("UPDATE accounts SET name = ? WHERE id = ?").bind(name, a.id).run();
-    return meView({ ...a, name }, c.env);
+    const np = await newPlayer(c.db, name);
+    await c.db.batch([np.stmt, c.db.prepare("UPDATE accounts SET name = ?, player = ? WHERE id = ?").bind(name, np.id, a.id), log(c.db, "newPlayer", { email: a.email, player: np.id })]);
+    return meView({ ...a, name, player: np.id }, c.env);
   },
 
   async practiceStart(c) {
@@ -419,6 +455,100 @@ const SESSION_ACTIONS = {
     return getData(c, g);
   },
 
+  // ---------- Groups ----------
+  // The signed-in player's own groups (active, and ones they asked to join). Never anyone else's.
+  async myGroups(c) {
+    const a = needPlayer(c);
+    const r = await c.db.prepare("SELECT g.id, g.name, m.role, m.status FROM memberships m JOIN groups g ON g.id = m.group_id WHERE m.player_id = ? ORDER BY g.id").bind(a.player).all();
+    return { groups: r.results };
+  },
+
+  // A new group starts today (Central): days before it count for nobody, so everyone starts at 0. Its maker is its admin.
+  async createGroup(c, name, kind) {
+    const a = needPlayer(c), db = c.db;
+    name = cleanGroupName(name);
+    kind = KINDS.includes(kind) ? kind : "month";
+    if ((await db.prepare("SELECT count(*) AS n FROM groups WHERE created_by = ?").bind(a.player).first()).n >= 5) throw new Oops("You can make up to 5 groups.");
+    const t = today();
+    const g = (await db.prepare("INSERT INTO groups (name, created_by, created_at, settings, invite) VALUES (?, ?, ?, ?, ?) RETURNING id")
+      .bind(name, a.player, new Date().toISOString(), JSON.stringify({ periods: [{ from: t, kind }] }), randHex(12)).first()).id;
+    await db.batch([
+      db.prepare("INSERT INTO memberships (group_id, player_id, role, status, joined, founding) VALUES (?, ?, 'admin', 'active', ?, 0)").bind(g, a.player, t),
+      log(db, "createGroup", { group: g, name, kind, by: a.player }),
+    ]);
+    return { group: g };
+  },
+
+  // Opening an invite link: asks to join. The group's admin approves or declines.
+  async joinGroup(c, code) {
+    const a = needPlayer(c), db = c.db;
+    code = String(code || "").toLowerCase();
+    const g = /^[a-f0-9]{24}$/.test(code) && await db.prepare("SELECT id, name FROM groups WHERE invite = ?").bind(code).first();
+    if (!g) throw new Oops("That invite link doesn't work anymore. Ask for a new one.");
+    const m = await db.prepare("SELECT status FROM memberships WHERE group_id = ? AND player_id = ?").bind(g.id, a.player).first();
+    if (!m) await db.batch([
+      db.prepare("INSERT INTO memberships (group_id, player_id, role, status, joined, founding) VALUES (?, ?, 'member', 'pending', '', 0)").bind(g.id, a.player),
+      log(db, "joinRequest", { group: g.id, by: a.player }),
+    ]);
+    return { group: g.id, name: g.name, status: m ? m.status : "pending" };
+  },
+
+  async leaveGroup(c, group) {
+    const g = await needMember(c, group), a = c.account, db = c.db;
+    const rows = (await db.prepare("SELECT player_id, role FROM memberships WHERE group_id = ? AND status = 'active'").bind(g).all()).results;
+    if (rows.length === 1) throw new Oops("You're the last one here. Delete the group instead.");
+    if (rows.find(r => r.player_id === a.player).role === "admin" && rows.filter(r => r.role === "admin").length === 1) throw new Oops("Make someone else admin before you leave.");
+    await db.batch([db.prepare("DELETE FROM memberships WHERE group_id = ? AND player_id = ?").bind(g, a.player), log(db, "leaveGroup", { group: g, by: a.player })]);
+    return { left: true };
+  },
+
+  // The group admin's tools. Scores always stay with the player; removing someone only takes them off this group's board.
+  async groupAdmin(c, group, op, target, value) {
+    const g = await needMember(c, group), a = c.account, db = c.db;
+    const mine = await db.prepare("SELECT role FROM memberships WHERE group_id = ? AND player_id = ?").bind(g, a.player).first();
+    if (mine.role !== "admin") throw new Oops("Only this group's admin can do that.");
+    target = String(target || "");
+    const tm = target && await db.prepare("SELECT status FROM memberships WHERE group_id = ? AND player_id = ?").bind(g, target).first();
+    const row = await db.prepare("SELECT * FROM groups WHERE id = ?").bind(g).first(), set = settingsOf(row), t = today();
+    const steps = [];
+    const setSettings = () => db.prepare("UPDATE groups SET settings = ? WHERE id = ?").bind(JSON.stringify(set), g);
+    if (op === "approve" || op === "decline") {
+      if (!tm || tm.status !== "pending") throw new Oops("That request is gone.");
+      // Approved members join on their approval date (6s for the days of the current period they missed).
+      steps.push(op === "approve" ? db.prepare("UPDATE memberships SET status = 'active', joined = ? WHERE group_id = ? AND player_id = ?").bind(t, g, target)
+        : db.prepare("DELETE FROM memberships WHERE group_id = ? AND player_id = ?").bind(g, target));
+    } else if (op === "remove" || op === "makeAdmin") {
+      if (!tm || tm.status !== "active") throw new Oops("They're not in this group.");
+      if (target === a.player) throw new Oops("That's you. Use Leave group.");
+      steps.push(op === "remove" ? db.prepare("DELETE FROM memberships WHERE group_id = ? AND player_id = ?").bind(g, target)
+        : db.prepare("UPDATE memberships SET role = 'admin' WHERE group_id = ? AND player_id = ?").bind(g, target));
+    } else if (op === "rename") {
+      value = cleanGroupName(value);
+      steps.push(db.prepare("UPDATE groups SET name = ? WHERE id = ?").bind(value, g));
+    } else if (op === "newCode") {
+      steps.push(db.prepare("UPDATE groups SET invite = ? WHERE id = ?").bind(randHex(12), g)); // the old link stops working
+    } else if (op === "students") {
+      set.students = !!value; value = set.students;
+      steps.push(setSettings());
+    } else if (op === "period") {
+      // A change takes effect when the current period ends, never in the middle (right away only on the group's first day).
+      if (!KINDS.includes(value)) throw new Oops("Pick weekly, every two weeks or monthly.");
+      let list = (set.periods && set.periods.length ? set.periods : [{ from: startOf(row), kind: "month" }]).filter(p => p.from <= t);
+      const cur = list[list.length - 1];
+      if (cur.from === t && list.length === 1) cur.kind = value;
+      else if (cur.kind !== value) list.push({ from: addDays(periodEnd(cur.kind, t), 1), kind: value });
+      set.periods = list;
+      steps.push(setSettings());
+    } else if (op === "delete") {
+      if (g === 1) throw new Oops("The family group can't be deleted.");
+      for (const tb of ["memberships", "talk", "champions", "adjustments"]) steps.push(db.prepare("DELETE FROM " + tb + " WHERE group_id = ?").bind(g));
+      steps.push(db.prepare("DELETE FROM groups WHERE id = ?").bind(g));
+    } else throw new Oops("Not found.");
+    steps.push(log(db, "group_" + op, { group: g, by: a.player, ...(target ? { target } : {}), ...(value !== undefined ? { value } : {}) }));
+    await db.batch(steps);
+    return op === "delete" ? { deleted: true } : getData(c, g);
+  },
+
   // ---------- Golden only ----------
   async adminList(c) {
     needAdmin(c);
@@ -442,16 +572,11 @@ const SESSION_ACTIONS = {
       if (await db.prepare("SELECT 1 FROM accounts WHERE player = ? AND id <> ? AND status <> 'kicked'").bind(player, a.id).first())
         throw new Oops("Another account already plays as them.");
     } else {
-      const name = cleanName(a.name) || a.email.split("@")[0].slice(0, 20);
-      const taken = (await db.prepare("SELECT id FROM players").all()).results.map(r => r.id);
-      const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 24) || "player";
-      player = base; let k = 2;
-      while (taken.includes(player)) { player = base + k; k++; }
-      steps.push(db.prepare("INSERT INTO players (id, name, ord, remind, email, joined) VALUES (?, ?, ?, 1, '', ?)").bind(player, name, taken.length + 1, today()));
+      const np = await newPlayer(db, cleanName(a.name) || a.email.split("@")[0].slice(0, 20));
+      player = np.id; steps.push(np.stmt);
     }
+    // Groups let people in themselves now (join requests), so approval no longer adds anyone to a group.
     steps.push(db.prepare("UPDATE accounts SET status = 'approved', player = ? WHERE id = ?").bind(player, a.id), log(db, "approve", { email: a.email, player }));
-    // Until groups have their own join requests, Golden's approval puts the player in the family group (group 1).
-    steps.push(db.prepare("INSERT OR IGNORE INTO memberships (group_id, player_id, role, status, joined, founding) VALUES (1, ?, 'member', 'active', ?, 0)").bind(player, today()));
     await db.batch(steps);
     return SESSION_ACTIONS.adminList(c);
   },

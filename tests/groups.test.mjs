@@ -24,8 +24,8 @@ const db = d1(), env = { DB: db, WW_KEY: "test" };
 const t = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago" }).format(new Date());
 const month = t.slice(0, 7), first = month + "-01";
 db.raw.exec(`
-  INSERT INTO groups (id, name, created_by, created_at) VALUES (1, 'Family', 'ann', '2026-10-01T12:00:00Z'), (2, 'Station', 'bob', '${first}T12:00:00Z');
-  INSERT INTO players (id, name, joined) VALUES ('ann', 'Ann', '${first}'), ('bob', 'Bob', '${first}'), ('cat', 'Cat', '${first}');
+  INSERT INTO groups (id, name, created_by, created_at, invite) VALUES (1, 'Family', 'ann', '2026-10-01T12:00:00Z', 'a1'), (2, 'Station', 'bob', '${first}T12:00:00Z', 'b2');
+  INSERT INTO players (id, name, joined) VALUES ('ann', 'Ann', '${first}'), ('bob', 'Bob', '${first}'), ('cat', 'Cat', '${first}'), ('dan', 'Dan', '${first}');
   INSERT INTO memberships VALUES (1, 'ann', 'admin', 'active', '${first}', 1), (1, 'cat', 'member', 'active', '${first}', 1),
     (2, 'bob', 'admin', 'active', '${first}', 0), (2, 'cat', 'member', 'active', '${t}', 0);
   INSERT INTO scores (id, player, puzzle, date, month, guesses) VALUES ('1_ann', 'ann', 1, '${first}', '${month}', 3),
@@ -35,10 +35,10 @@ db.raw.exec(`
   INSERT INTO talk (id, player, date, puzzle, text, at, group_id) VALUES ('t1', 'ann', '${t}', 1, 'family talk', 'a', 1), ('t2', 'bob', '${t}', 1, 'station talk', 'b', 2);
 `);
 const cookie = {};
-for (const p of ["ann", "bob", "cat"]) {
+for (const p of ["ann", "bob", "cat", "dan", "eve"]) {
   const token = createHash("sha256").update(p).digest("hex");
   cookie[p] = "ww_s=" + token;
-  db.raw.prepare("INSERT INTO accounts (id, email, name, player, status, created) VALUES (?, ?, ?, ?, 'approved', 'x')").run(p, p + "@x.com", p, p);
+  db.raw.prepare("INSERT INTO accounts (id, email, name, player, status, created) VALUES (?, ?, ?, ?, 'approved', 'x')").run(p, p + "@x.com", p, p === "eve" ? "" : p);
   db.raw.prepare("INSERT INTO sessions (token, account, expires) VALUES (?, ?, '2999-01-01')").run(createHash("sha256").update(token).digest("hex"), p);
 }
 
@@ -103,12 +103,15 @@ test("talk posted in a group lands in that group only", async () => {
 
 // ---------- Board counting (the page's standings(), run as-is from public/index.html) ----------
 const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
-const src = html.slice(html.indexOf("function playerList(){"), html.indexOf("function championsList(){"));
+const dates = html.slice(html.indexOf("function toUTC(s)"), html.indexOf("function prevMonth("));
+const src = dates + html.slice(html.indexOf("function playerList(){"), html.indexOf("function titlesFor("));
+// The page's own counting, with a made-up today: standings, periods and champions.
+function page(data, today) {
+  const state = { players: Object.fromEntries(data.players.map(p => [p.id, p])), scores: data.scores, adj: data.adj || [], champs: data.champs || {}, start: data.start || "", periods: data.periods || [] };
+  return new Function("state", "todayStr", "DAY", "EPOCH", src + "; return {standings, periodAt, periodBounds, periodsDone, championsList};")(state, () => today, 864e5, 0);
+}
 function board(data, today, m) {
-  const state = { players: Object.fromEntries(data.players.map(p => [p.id, p])), scores: data.scores, adj: data.adj || [], start: data.start || "" };
-  const monthDates = m => Array.from({ length: new Date(Date.UTC(+m.slice(0, 4), +m.slice(5), 0)).getUTCDate() }, (_, i) => m + "-" + String(i + 1).padStart(2, "0"));
-  const rows = new Function("state", "todayStr", "monthDates", src + "; return standings;")(state, () => today, monthDates)(m);
-  return Object.fromEntries(rows.map(r => [r.p.id, r.total]));
+  return Object.fromEntries(page(data, today).standings(m).map(r => [r.p.id, r.total]));
 }
 const sc = (player, date, guesses) => ({ player, date, month: date.slice(0, 7), guesses });
 
@@ -138,4 +141,140 @@ test("founding family members count exactly as before groups", () => {
   const data = { start: "2026-10-01", players: [{ id: "ann", since: "" }], scores: [sc("ann", "2026-12-02", 3)],
     adj: [{ player: "ann", month: "2026-11", total: 20, through: "2026-11-05" }] };
   assert.deepEqual(board(data, "2026-12-03", "2026-12"), { ann: 7 + 3 });
+});
+
+// ---------- Prompt 2: switcher, create, invite, join requests, admin tools, champ periods ----------
+const member = (g, p) => db.raw.prepare("SELECT * FROM memberships WHERE group_id = ? AND player_id = ?").get(g, p);
+
+test("the switcher lists only the player's own groups", async () => {
+  for (const [who, ids] of [["ann", [1]], ["bob", [2]], ["cat", [1, 2]], ["dan", []]]) {
+    const r = await api(who, "myGroups");
+    assert.deepEqual(r.body.groups.map(g => g.id), ids, who);
+  }
+  assert.equal((await api(null, "myGroups")).status, 400);
+});
+
+test("create a group: starts today at 0, maker is admin, junk names refused, cap of 5", async () => {
+  for (const bad of ["", "x", "https://spam.com", "aaaaaaaaaa", "!!!"]) assert.equal((await api("dan", "createGroup", bad)).status, 400, bad);
+  const r = await api("dan", "createGroup", "  Dan's   Crew ", "week");
+  assert.equal(r.status, 200);
+  const g = r.body.group, d = await api("dan", "getData", g);
+  assert.equal(d.body.name, "Dan's Crew");
+  assert.equal(d.body.start, t);
+  assert.equal(d.body.role, "admin");
+  assert.deepEqual(d.body.periods, [{ from: t, kind: "week" }]);
+  assert.match(d.body.invite, /^[a-f0-9]{24}$/);
+  assert.deepEqual((await api("dan", "myGroups")).body.groups.map(x => [x.id, x.role]), [[g, "admin"]]);
+  assert.equal((await api("ann", "getData", g)).body.error, "You're not in that group.");
+  for (let i = 0; i < 4; i++) assert.equal((await api("dan", "createGroup", "Extra " + i)).status, 200);
+  assert.equal((await api("dan", "createGroup", "One too many")).body.error, "You can make up to 5 groups.");
+  assert.match(db.raw.prepare("SELECT detail FROM history WHERE action = 'createGroup'").get().detail, /"by":"dan"/);
+});
+
+test("invite link: asks to join, admin lets them in or declines; a new code kills the old link", async () => {
+  const g = (await api("bob", "createGroup", "Invite Test")).body.group;
+  const code = (await api("bob", "getData", g)).body.invite;
+  assert.equal((await api("ann", "joinGroup", "deadbeef")).status, 400);
+  const j = await api("ann", "joinGroup", code);
+  assert.deepEqual(j.body, { group: g, name: "Invite Test", status: "pending" });
+  assert.equal(member(g, "ann").status, "pending");
+  assert.equal((await api("ann", "getData", g)).body.error, "You're not in that group."); // pending sees nothing
+  assert.deepEqual((await api("bob", "getData", g)).body.requests, [{ id: "ann", name: "Ann" }]);
+  const ok = await api("bob", "groupAdmin", g, "approve", "ann");
+  assert.equal(ok.status, 200);
+  assert.deepEqual([member(g, "ann").status, member(g, "ann").joined], ["active", t]);
+  assert.equal((await api("ann", "getData", g)).body.requests.length, 0); // members don't see requests
+  await api("cat", "joinGroup", code);
+  await api("bob", "groupAdmin", g, "decline", "cat");
+  assert.equal(member(g, "cat"), undefined);
+  await api("bob", "groupAdmin", g, "newCode");
+  assert.equal((await api("cat", "joinGroup", code)).status, 400);
+  assert.equal(member(g, "cat"), undefined);
+});
+
+test("remove, leave, and admins: scores stay with the player", async () => {
+  const g = (await api("bob", "createGroup", "Leave Test")).body.group;
+  const code = (await api("bob", "getData", g)).body.invite;
+  for (const p of ["ann", "cat"]) { await api(p, "joinGroup", code); await api("bob", "groupAdmin", g, "approve", p); }
+  const before = db.raw.prepare("SELECT count(*) AS n FROM scores").get().n;
+  assert.equal((await api("bob", "groupAdmin", g, "remove", "cat")).status, 200);
+  assert.equal(member(g, "cat"), undefined);
+  assert.equal(db.raw.prepare("SELECT count(*) AS n FROM scores").get().n, before);
+  assert.equal((await api("bob", "leaveGroup", g)).body.error, "Make someone else admin before you leave.");
+  await api("bob", "groupAdmin", g, "makeAdmin", "ann");
+  assert.equal(member(g, "ann").role, "admin");
+  assert.equal((await api("bob", "leaveGroup", g)).status, 200);
+  assert.equal(member(g, "bob"), undefined);
+  assert.equal((await api("ann", "leaveGroup", g)).body.error, "You're the last one here. Delete the group instead.");
+  assert.equal((await api("ann", "groupAdmin", g, "delete")).status, 200);
+  assert.equal(db.raw.prepare("SELECT count(*) AS n FROM groups WHERE id = ?").get(g).n, 0);
+  assert.equal((await api("ann", "groupAdmin", 1, "delete")).body.error, "The family group can't be deleted.");
+});
+
+test("a member who isn't admin can't use any admin tool", async () => {
+  const g = (await api("bob", "createGroup", "Admin Test")).body.group;
+  await api("cat", "joinGroup", (await api("bob", "getData", g)).body.invite);
+  await api("ann", "joinGroup", (await api("bob", "getData", g)).body.invite);
+  await api("bob", "groupAdmin", g, "approve", "cat");
+  for (const [op, target, value] of [["approve", "ann"], ["decline", "ann"], ["remove", "bob"], ["makeAdmin", "cat"], ["rename", "", "Hacked"], ["newCode"], ["students", "", true], ["period", "", "week"], ["delete"]]) {
+    const r = await api("cat", "groupAdmin", g, op, target, value);
+    assert.equal(r.body.error, "Only this group's admin can do that.", op);
+  }
+  assert.equal((await api("ann", "groupAdmin", g, "approve", "ann")).body.error, "You're not in that group."); // pending
+  assert.equal((await api("dan", "groupAdmin", g, "delete")).body.error, "You're not in that group.");
+  assert.equal(db.raw.prepare("SELECT name FROM groups WHERE id = ?").get(g).name, "Admin Test");
+});
+
+test("rename, students setting, and a champ period change waits for the next period", async () => {
+  db.raw.exec(`INSERT INTO groups (id, name, created_by, created_at, invite) VALUES (50, 'Old', 'bob', '2026-11-02T12:00:00Z', 'c50');
+    INSERT INTO memberships VALUES (50, 'bob', 'admin', 'active', '2026-11-02', 0);`);
+  assert.equal((await api("bob", "groupAdmin", 50, "rename", "", "New Name")).body.name, "New Name");
+  assert.equal((await api("bob", "groupAdmin", 50, "students", "", true)).body.students, true);
+  const r = await api("bob", "groupAdmin", 50, "period", "", "week");
+  const end = new Date(Date.UTC(+t.slice(0, 4), +t.slice(5, 7), 1)).toISOString().slice(0, 10); // the 1st of next month
+  assert.deepEqual(r.body.periods, [{ from: "2026-11-02", kind: "month" }, { from: end, kind: "week" }]);
+  assert.deepEqual((await api("bob", "groupAdmin", 50, "period", "", "month")).body.periods, [{ from: "2026-11-02", kind: "month" }]); // changed back before it started
+  const h = db.raw.prepare("SELECT detail FROM history WHERE action = 'group_rename'").get().detail;
+  assert.match(h, /"by":"bob"/);
+});
+
+test("signing up no longer waits for Golden: picking a name makes the player", async () => {
+  const r = await api("eve", "setName", "Eve");
+  assert.equal(r.body.player, "eve");
+  assert.equal(db.raw.prepare("SELECT player FROM accounts WHERE id = 'eve'").get().player, "eve");
+  assert.deepEqual((await api("eve", "myGroups")).body.groups, []);
+  assert.equal((await api("eve", "createGroup", "Eve's Group")).status, 200);
+});
+
+test("weekly group: a week's champ is crowned after Sunday, and the first week starts on the group's start day", () => {
+  // Started Thu Dec 3, weekly. Ann plays every day; Bob only Dec 3.
+  const scores = ["2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06"].map(d => sc("ann", d, 3)).concat([sc("bob", "2026-12-03", 2)]);
+  const data = { start: "2026-12-03", periods: [{ from: "2026-12-03", kind: "week" }], players: [{ id: "ann", since: "" }, { id: "bob", since: "" }], scores };
+  assert.deepEqual(page(data, "2026-12-06").championsList(), []); // Sunday: still going
+  const p = page(data, "2026-12-07"), c = p.championsList();
+  assert.deepEqual(c.map(x => [x.per.id, x.per.start, x.per.end, x.ids, x.total]), [["2026-12-03", "2026-12-03", "2026-12-06", ["ann"], 12]]);
+  assert.deepEqual(p.periodAt("2026-12-07"), { kind: "week", start: "2026-12-07", end: "2026-12-13", id: "2026-12-07" });
+});
+
+test("two-week group: fixed back-to-back blocks from Monday Nov 30, 2026", () => {
+  const p = page({ start: "2026-12-03", periods: [{ from: "2026-12-03", kind: "2week" }], players: [], scores: [] }, "2027-01-20");
+  assert.deepEqual(p.periodBounds("2week", "2026-12-13"), ["2026-11-30", "2026-12-13"]);
+  assert.deepEqual(p.periodBounds("2week", "2026-12-14"), ["2026-12-14", "2026-12-27"]);
+  assert.deepEqual(p.periodBounds("2week", "2026-11-29"), ["2026-11-16", "2026-11-29"]);
+  assert.deepEqual(p.periodsDone().map(x => [x.start, x.end]), [["2026-12-03", "2026-12-13"], ["2026-12-14", "2026-12-27"], ["2026-12-28", "2027-01-10"]]);
+});
+
+test("a change of period takes effect when the next period starts", () => {
+  // Monthly from Nov 2, switched to weekly from Jan 1 (a Friday): Jan 1 to 3 is a short first week.
+  const p = page({ start: "2026-11-02", periods: [{ from: "2026-11-02", kind: "month" }, { from: "2027-01-01", kind: "week" }], players: [], scores: [] }, "2027-01-12");
+  assert.deepEqual(p.periodsDone().map(x => [x.kind, x.start, x.end]), [["month", "2026-11-02", "2026-11-30"], ["month", "2026-12-01", "2026-12-31"], ["week", "2027-01-01", "2027-01-03"], ["week", "2027-01-04", "2027-01-10"]]);
+});
+
+test("the family's monthly board and champs are unchanged", () => {
+  // No period setting = monthly from the group's start (Oct 1). A champions row overrides October.
+  const data = { start: "2026-10-01", players: [{ id: "ann", since: "" }, { id: "bob", since: "" }], champs: { "2026-10": { players: ["bob"], total: 90 } },
+    scores: [sc("ann", "2026-11-06", 3), sc("bob", "2026-11-06", 4)] };
+  const p = page(data, "2026-12-03");
+  assert.deepEqual(p.championsList().map(c => [c.month, c.ids]), [["2026-11", ["ann"]], ["2026-10", ["bob"]]]);
+  assert.deepEqual(p.periodAt("2026-12-03"), { kind: "month", start: "2026-12-01", end: "2026-12-31", id: "2026-12" });
 });

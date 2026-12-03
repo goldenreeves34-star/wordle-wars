@@ -215,6 +215,20 @@ max-width:calc(100% - 32px); z-index:9; animation:pop .25s ease both}
 .tmsg .tbody{font-size:16px; line-height:1.4; overflow-wrap:anywhere; white-space:pre-wrap}
 .tcount{font-size:12px; color:var(--muted); text-align:right; font-variant-numeric:tabular-nums}
 .rules{font-size:13px; color:var(--muted); display:flex; flex-direction:column; gap:4px}
+/* Groups: the switcher at the top, its sheet, and the group page */
+.gbar{all:unset; cursor:pointer; align-self:flex-start; display:flex; align-items:center; gap:8px; max-width:100%; min-height:44px; box-sizing:border-box;
+padding:8px 16px; border:1.5px solid var(--line); border-radius:999px; background:var(--card); font:800 15px/1.2 var(--body)}
+.gbar .gname{overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.gbar:focus-visible{outline:2px solid var(--ink); outline-offset:2px}
+.glist{display:flex; flex-direction:column; border:1px solid var(--line); border-radius:10px; overflow:hidden}
+.gopt{all:unset; cursor:pointer; display:flex; justify-content:space-between; align-items:center; gap:10px; min-height:52px; padding:0 16px; border-top:1px solid var(--line); font-weight:700; font-size:16px}
+.gopt:first-child{border-top:0}
+.gopt.off{cursor:default; color:var(--muted)}
+.gopt:focus-visible{outline:2px solid var(--ink); outline-offset:-3px}
+.mrow{display:flex; flex-wrap:wrap; align-items:center; gap:8px 10px; padding:12px 16px; border-top:1px solid var(--line)}
+.mrow:first-child{border-top:0}
+.mrow strong{flex:1; min-width:120px; font-size:16px}
+label.check{font:400 15px/1.4 var(--body); text-transform:none; letter-spacing:0; color:var(--ink)}
 @media (prefers-reduced-motion: reduce){ *{animation:none !important; transition:none !important} }
 @media (max-width:380px){ .t{width:33px; height:33px; font-size:18px} .lead-line{font-size:32px} .ntiles span{width:21px; height:21px; font-size:12px} }
 </style>
@@ -264,8 +278,8 @@ return names.slice(0,-1).join(", ") + " and " + names[names.length-1];
 const TALK_MAX = 200;
 // The new way: today's Wordle logs its own score. Nov 25 to 30 is a test run with no crown; from Dec 1 it decides the month.
 const TRIAL_START = "2026-11-25", CUTOVER = "2026-12-01";
-// The group this page shows (Dec 3, 2026). The family is group 1; the group switcher comes later.
-const GROUP = 1;
+// Champ periods a group can pick (Dec 3, 2026). Weeks run Monday to Sunday; two-week blocks are fixed, from Monday Nov 30, 2026.
+const KINDS = [["month","Monthly"],["week","Weekly"],["2week","Every two weeks"]];
 function newWay(){ return todayStr() >= CUTOVER; }
 function myPlayer(){ const a = state.acct; return a && a.signedIn && a.status === "approved" && a.player ? a.player : null; }
 const CROWN = '<svg class="crown" viewBox="0 0 16 12" aria-hidden="true"><path fill="currentColor" d="M1 11h14l-1-8-3.5 3L8 1 5.5 6 2 3z"/></svg>';
@@ -273,6 +287,8 @@ const CROWN = '<svg class="crown" viewBox="0 0 16 12" aria-hidden="true"><path f
 const state = {
 ready:false, view:"play", profileId:null,
 players:{}, scores:[], adj:[], champs:{}, talk:[], start:"",
+group: Number(recall("ww_group")) || null, groups:null, gname:"", role:"", invite:"", requests:[], periods:[], students:false,
+gForm:{name:"", kind:"month"}, gArm:null, renameDraft:"",
 loaded:{players:false, scores:false, adjustments:false, champions:false},
 stale:false, error:null,
 game:null,
@@ -286,20 +302,51 @@ function playerList(){
 return Object.values(state.players).sort((a,b) => (a.order ?? 99) - (b.order ?? 99) || String(a.name).localeCompare(String(b.name)));
 }
 function pname(id){ return (state.players[id] && state.players[id].name) || id; }
+/* ---------- Champ periods ----------
+A group crowns a champ per calendar month (default), per week (Monday to Sunday) or per fixed two-week block.
+state.periods lists the group's setting over time: [{from, kind}], each from the day it took effect (a change waits for the next period).
+A period never starts before the group did, so a group's first period may be short. */
+function periodBounds(kind, d){
+if(kind === "week" || kind === "2week"){
+const n = kind === "week" ? 7 : 14, base = toUTC("2026-11-30"), k = Math.floor((toUTC(d) - base) / DAY / n);
+const s = fromUTC(base + k*n*DAY); return [s, addDays(s, n-1)];
+}
+const m = d.slice(0,7); return [m + "-01", m + "-" + String(daysInMonth(m)).padStart(2,"0")];
+}
+function periodAt(d){
+const list = state.periods && state.periods.length ? state.periods : [{from:state.start, kind:"month"}];
+let i = 0; list.forEach((x,j) => { if(x.from <= d) i = j; });
+const kind = list[i].kind, [s, e] = periodBounds(kind, d), next = list[i+1];
+const start = [s, list[i].from, state.start].filter(Boolean).sort().pop();
+const end = next && next.from <= e ? addDays(next.from, -1) : e;
+return {kind, start, end, id: kind === "month" ? d.slice(0,7) : start};
+}
+// Every finished period from the group's start to yesterday, oldest first.
+function periodsDone(){
+const t = todayStr(), out = [];
+for(let d = state.start; d && d < t; ){ const p = periodAt(d); if(p.end >= t) break; out.push(p); d = addDays(p.end, 1); }
+return out;
+}
+function periodName(p, withYear){
+if(p.kind === "month") return monthName(p.id, withYear);
+if(p.kind === "week") return "Week of " + shortDay(p.start);
+return shortDay(p.start) + " to " + shortDay(p.end);
+}
 /* ---------- Scoring ----------
-Lowest total guesses for the month wins. X counts as 7.
+Lowest total guesses for the period wins. X counts as 7.
 Once a day is over, a day a player did not log counts as 7.
 An adjustment carries in a total for early days (scores from the group chat).
 Groups (Dec 3, 2026): days before the group started count for nobody. Months stay calendar months.
 A member who joined after the month's counting started gets 6 for each day before their join day (p.since; blank for founding members). */
-function standings(m){
+function standings(per){
+if(typeof per === "string") per = {kind:"month", id:per, start:per + "-01", end:monthDates(per).pop()};
 const today = todayStr();
-const dates = monthDates(m);
+const dates = []; for(let d = per.start; d <= per.end; d = addDays(d, 1)) dates.push(d);
 const rows = [];
 for(const p of playerList()){
-const adj = state.adj.find(a => a.player === p.id && a.month === m);
+const adj = per.kind === "month" ? state.adj.find(a => a.player === p.id && a.month === per.id) : null;
 const byDate = {};
-for(const s of state.scores){ if(s.player === p.id && s.month === m) byDate[s.date] = Number(s.guesses); }
+for(const s of state.scores){ if(s.player === p.id && s.date >= per.start && s.date <= per.end) byDate[s.date] = Number(s.guesses); }
 if(!adj && !Object.keys(byDate).length) continue;
 let total = adj ? (Number(adj.total) || 0) : 0, logged = 0, missed = 0;
 const cells = [];
@@ -318,26 +365,21 @@ let rank = 0, prev = null;
 rows.forEach((r,i) => { if(r.total !== prev){ rank = i+1; prev = r.total; } r.rank = rank; });
 return rows;
 }
+// One champ per finished period, newest first. A champions row (by period id) overrides the count.
 function championsList(){
-const cur = monthOf(todayStr());
-const months = new Set();
-state.scores.forEach(s => s.month && months.add(s.month));
-state.adj.forEach(a => a.month && months.add(a.month));
-Object.keys(state.champs).forEach(m => months.add(m));
 const out = [];
-for(const m of months){
-if(m >= cur) continue;
-const manual = state.champs[m];
+for(const per of periodsDone()){
+const manual = state.champs[per.id];
 if(manual && Array.isArray(manual.players) && manual.players.length){
-out.push({month:m, ids:manual.players, total: manual.total ?? null, manual:true});
+out.push({per, month:per.id, ids:manual.players, total: manual.total ?? null, manual:true});
 continue;
 }
-const rows = standings(m);
+const rows = standings(per);
 if(!rows.length) continue;
 const top = rows.filter(r => r.rank === 1);
-out.push({month:m, ids: top.map(r => r.p.id), total: top[0].total, runnerUp: rows.find(r => r.rank > 1) || null});
+out.push({per, month:per.id, ids: top.map(r => r.p.id), total: top[0].total, runnerUp: rows.find(r => r.rank > 1) || null});
 }
-return out.sort((a,b) => b.month.localeCompare(a.month));
+return out.reverse();
 }
 function titlesFor(id){ return championsList().filter(c => c.ids.includes(id)); }
 function playerStats(id){
@@ -357,6 +399,7 @@ function go(h){
 if(h.startsWith("player-")){ state.view = "profile"; state.profileId = h.slice(7); }
 else state.view = h;
 if(h === "admin"){ state.kickArm = null; loadAdmin(); }
+state.gArm = null;
 render(); window.scrollTo(0,0);
 }
 /* ---------- Rendering ---------- */
@@ -402,8 +445,8 @@ return "";
 }
 function allLoaded(){ return Object.values(state.loaded).every(Boolean); }
 function viewBoard(){
-const t = todayStr(), m = monthOf(t);
-const rows = standings(m);
+const t = todayStr(), per = periodAt(t), m = per.id;
+const rows = standings(per);
 const yesterday = addDays(t, -1);
 // Split the board: people who've played today vs. not yet, so nobody leads just by not playing. Ranks count within each group.
 const regroup = list => { let rank = 0, prev = null; return list.map((r,i) => { if(r.total !== prev){ rank = i+1; prev = r.total; } return {...r, rank}; }); };
@@ -413,7 +456,7 @@ if(rows.length){
 const group = played.length ? played : notYet;
 const leaders = group.filter(r => r.rank === 1);
 const next = group.find(r => r.rank > 1);
-const through = played.length ? shortDay(t) : monthOf(yesterday) === m ? shortDay(yesterday) : shortDay(t);
+const through = played.length ? shortDay(t) : yesterday >= per.start ? shortDay(yesterday) : shortDay(t);
 if(leaders.length > 1){
 hero = `<p class="lead-line">${esc(joinNames(leaders.map(r => r.p.name)))} are tied up top.</p>
 <p class="lead-sub">${leaders[0].total} guesses each through ${esc(through)}${next ? `. ${esc(next.p.name)} is ${next.total - leaders[0].total} back.` : "."}</p>`;
@@ -422,7 +465,7 @@ hero = `<p class="lead-line">${esc(leaders[0].p.name)} is out front.</p>
 <p class="lead-sub">${leaders[0].total} guesses through ${esc(through)}${next ? `. ${esc(next.p.name)} is ${next.total - leaders[0].total} back.` : "."}</p>`;
 }
 } else if(allLoaded()){
-hero = `<p class="lead-line">${esc(monthName(m))} starts clean.</p><p class="lead-sub">First score logged takes the lead.</p>`;
+hero = `<p class="lead-line">${per.kind === "month" ? esc(monthName(m)) : "This " + (per.kind === "week" ? "week" : "stretch")} starts clean.</p><p class="lead-sub">First score logged takes the lead.</p>`;
 } else {
 hero = `<p class="lead-line">Loading the board…</p>`;
 }
@@ -438,7 +481,7 @@ return `<button class="row" role="listitem" data-action="profile" data-id="${esc
 <span class="rank">${r.rank}</span>
 <span class="who">${nameTiles(r.p.name, cls)}<span class="meta">${todayPill}<span>${bits.join(" · ")}</span></span></span>
 <span class="total">${r.total}<small>guesses</small></span>
-<span class="strip" style="--n:${r.cells.length}" aria-hidden="true">${r.cells.map(c => `<i class="${cellClass(c)}" title="${esc(cellTitle(c))}"></i>`).join("")}</span>
+<span class="strip" style="--n:${Math.max(r.cells.length, 14)}" aria-hidden="true">${r.cells.map(c => `<i class="${cellClass(c)}" title="${esc(cellTitle(c))}"></i>`).join("")}</span>
 </button>`;
 };
 const group = (title, list) => list.length ? `<h3 class="subhead">${title}</h3><div class="board" role="list">${list.map(rowHtml).join("")}</div>` : "";
@@ -450,7 +493,7 @@ const board = rows.length ? `${group("Played today", played)}${group(played.leng
 <span><i style="background:var(--miss)"></i>X</span>
 <span><i style="box-shadow:inset 0 0 0 1.5px var(--miss)"></i>Not logged</span>
 <span><i style="background:repeating-linear-gradient(45deg,var(--muted) 0 1.5px,transparent 1.5px 4px)"></i>From the group chat</span>
-</div>` : (allLoaded() ? `<div class="board"><p class="empty">Nobody has logged a score in ${esc(monthName(m))} yet.</p></div>` : "");
+</div>` : (allLoaded() ? `<div class="board"><p class="empty">Nobody has logged a score ${per.kind === "month" ? "in " + esc(monthName(m)) : "this " + (per.kind === "week" ? "week" : "stretch")} yet.</p></div>` : "");
 const todayChips = playerList().map(p => {
 const s = state.scores.find(x => x.player === p.id && x.date === t);
 const g = s ? Number(s.guesses) : null;
@@ -459,7 +502,8 @@ return `<span class="tchip ${g != null ? "done" : ""} ${g >= 7 ? "x" : ""}"><b>$
 const waiting = playerList().filter(p => !state.scores.some(x => x.player === p.id && x.date === t)).length;
 return `${header()}${statusNote()}
 <section class="hero" aria-live="polite">${hero}</section>
-<section class="section"><h2>${esc(monthName(m, true))} standings</h2>${board}</section>
+<section class="section"><h2>${esc(periodName(per, true))} standings</h2>
+${state.start && per.start === state.start && per.end >= t ? `<p class="note">This group started ${esc(dayLabel(state.start))}, so everyone started at 0 that day. Days before it don't count.</p>` : ""}${board}</section>
 <section class="card">
 <div class="section"><h2>Today</h2>
 <div class="today-list">${todayChips || '<span class="note">No players yet.</span>'}</div></div>
@@ -468,9 +512,9 @@ ${newWay() ? `<button class="btn" data-action="go" data-to="play">Play today's W
 ${trialBoard()}
 ${talkFeed()}
 <section class="rules">${newWay() ? `
-<p>Play today's Wordle on the Play tab and your score logs itself. Lowest total guesses for the month wins. An X counts as 7.</p>
+<p>Play today's Wordle on the Play tab and your score logs itself. Lowest total guesses for the ${per.kind === "month" ? "month" : per.kind === "week" ? "week" : "two weeks"} wins. An X counts as 7.</p>
 <p>Once a day ends, a day you didn't play counts as 7.</p>
-<p>The board resets on the 1st and the winner goes on the Champions wall.</p>` : `
+<p>The board resets ${per.kind === "month" ? "on the 1st" : per.kind === "week" ? "every Monday" : "every other Monday"} and the winner goes on the Champions wall.</p>` : `
 <p>Lowest total guesses for the month wins. An X counts as 7.</p>
 <p>Once a day ends, a day you didn't log counts as 7, so log late if you forget. You can fill in any day this month.</p>
 <p>The board resets on the 1st and the winner goes on the Champions wall. Scout's honor.</p>`}
@@ -615,13 +659,11 @@ ${state.auth.sent ? `<div class="field"><label for="authcode">Code sent to ${esc
 : `<div class="field"><label for="authemail">Email</label>
 <input id="authemail" type="email" autocomplete="email" data-input="authemail" value="${esc(state.auth.email)}" placeholder="name@example.com"></div>
 <button class="btn ${a.googleClientId ? "ghost" : ""}" data-action="sendcode" ${state.auth.busy ? "disabled" : ""}>${state.auth.busy ? "Sending…" : "Email me a code"}</button>`}`;
-else if(a.status !== "approved" || !a.player){
-daily = a.status === "approved"
-? `<p class="note">You're signed in. Link your account to a player in Admin to play today's Wordle.</p>`
-: !a.name ? `<div class="field"><label for="newname">What name should the board show?</label>
-<input id="newname" type="text" maxlength="20" autocomplete="nickname" data-input="newname" value="${esc(state.newName)}" placeholder="Name"></div>
-<button class="btn" data-action="setname" ${state.newName.trim() ? "" : "disabled"}>Save</button>`
-: `<p class="note">Thanks, ${esc(a.name)}. Golden still needs to approve you before today's Wordle counts. Practice is open in the meantime.</p>`;
+else if(!a.player){
+// No more waiting for Golden (Dec 3, 2026): picking a name makes the player, and groups let people in themselves.
+daily = `<div class="field"><label for="newname">What name should the board show?</label>
+<input id="newname" type="text" maxlength="20" autocomplete="nickname" data-input="newname" value="${esc(state.newName)}" placeholder="${esc(a.name || "Name")}"></div>
+<button class="btn" data-action="setname" ${state.newName.trim() ? "" : "disabled"}>Save</button>`;
 } else {
 const d = state.daily;
 daily = !d ? `<p class="note">Loading today's Wordle…</p>`
@@ -629,7 +671,8 @@ daily = !d ? `<p class="note">Loading today's Wordle…</p>`
 : `<button class="btn" data-action="daily">${d.rows.length ? "Keep playing today's Wordle" : "Play today's Wordle"}</button>`;
 if(!newWay()) daily += `<p class="note">Test run through Nov 30. It doesn't count toward the November crown.</p>`;
 }
-return `<section class="section"><h2>Play</h2></section>
+const invited = recall("ww_join") && !myPlayer() ? `<section class="card"><h2>You're invited</h2><p class="note">Sign in below${a && a.signedIn ? " and pick your name" : ""}, and you'll ask to join the group. Its admin lets you in.</p></section>` : "";
+return `<section class="section"><h2>Play</h2></section>${invited}
 <section class="card"><h2>Today's Wordle</h2>${daily}</section>
 <section class="card">
 <button class="btn" data-action="practice">Practice Wordle</button>
@@ -662,7 +705,64 @@ return `${header()}<button class="back" data-action="go" data-to="play">‹ Play
 }
 async function loadMe(){
 try{ state.acct = await call("me"); }catch(e){ state.acct = {signedIn:false}; }
-await loadDaily(); render(); syncBadge(); maybeAskPush();
+await loadDaily(); await loadGroups(); render(); syncBadge(); maybeAskPush(); tryJoin();
+}
+// The player's groups for the switcher. Keeps the last group used on this phone, or picks their first.
+async function loadGroups(){
+if(!myPlayer()) return;
+try{ state.groups = (await call("myGroups")).groups; }catch(e){ return; }
+const active = state.groups.filter(g => g.status === "active");
+if(!active.some(g => g.id === state.group)) setGroup(active.length ? active[0].id : null);
+}
+function setGroup(id){
+state.group = id; store("ww_group", id == null ? null : String(id));
+Object.assign(state, {players:{}, scores:[], adj:[], champs:{}, talk:[], trial:[], start:"", gname:"", role:"", invite:"", requests:[], periods:[], students:false, ready:false, error:null, gArm:null, renameDraft:""});
+Object.keys(state.loaded).forEach(k => state.loaded[k] = false);
+if(id != null) refresh();
+}
+// An invite link (?join=code) waits on this phone until its player is signed in, then asks to join.
+async function tryJoin(){
+const code = recall("ww_join"); if(!code || !myPlayer()) return;
+store("ww_join", null);
+try{
+const r = await call("joinGroup", code);
+await loadGroups();
+if(r.status === "active"){ setGroup(r.group); toast("You're already in " + r.name + "."); }
+else toast("You asked to join " + r.name + ". Its admin will let you in.");
+}catch(e){ writeFailed(e); }
+render();
+}
+async function createGroup(){
+const f = state.gForm; if(state.saving || f.name.trim().length < 2) return;
+state.saving = true; render();
+try{
+const r = await call("createGroup", f.name.trim(), f.kind);
+state.gForm = {name:"", kind:"month"}; state.saving = false;
+await loadGroups(); setGroup(r.group); go("group"); toast("Your group is ready. Share the invite link.");
+}catch(e){ state.saving = false; writeFailed(e); render(); }
+}
+async function groupOp(op, target, value){
+const g = state.group;
+try{
+const r = await call("groupAdmin", g, op, target || "", value);
+state.gArm = null;
+if(op === "delete"){ await loadGroups(); setGroup(((state.groups || []).find(x => x.status === "active") || {}).id ?? null); go("board"); toast("Group deleted."); return; }
+apply(r);
+if(op === "rename"){ state.renameDraft = ""; await loadGroups(); }
+toast({approve:"They're in.", decline:"Declined.", remove:"Removed from the group.", makeAdmin:"They're an admin now.", rename:"Renamed.", newCode:"New link made. The old one stopped working.", students:"Saved.", period:"Saved."}[op] || "Saved.");
+}catch(e){ writeFailed(e); }
+render();
+}
+async function leaveGroup(){
+try{ await call("leaveGroup", state.group); state.gArm = null; await loadGroups(); setGroup(((state.groups || []).find(x => x.status === "active") || {}).id ?? null); go("board"); toast("You left the group."); }
+catch(e){ writeFailed(e); render(); }
+}
+async function shareInvite(){
+const url = inviteLink();
+try{
+if(navigator.share){ await navigator.share({title:"Wordle Wars", text:"Join " + state.gname + " on Wordle Wars", url}); return; }
+await navigator.clipboard.writeText(url); toast("Link copied.");
+}catch(e){ if(e && e.name !== "AbortError"){ const el = document.getElementById("invlink"); if(el){ el.select(); } toast("Copy the link above."); } }
 }
 async function loadDaily(){
 if(!myPlayer()){ state.daily = null; return; }
@@ -670,9 +770,9 @@ try{ state.daily = await call("dailyGet"); }catch(e){}
 }
 async function signedIn(me){
 state.acct = me; state.auth = {email:"", code:"", sent:false, busy:false};
-await loadDaily(); refresh();
-toast(me.status === "approved" ? "Signed in." : "Signed in. Golden will approve you soon.");
-render();
+await loadDaily(); await loadGroups(); if(state.group) refresh();
+toast("Signed in.");
+render(); tryJoin();
 }
 let gLoaded = false;
 function mountGoogle(){
@@ -751,29 +851,29 @@ else if(g.t[j]){ g.lk[j] = g.t[j]; g.t[j] = ""; }
 render();
 }
 function viewChampions(){
-const t = todayStr(), m = monthOf(t);
+const t = todayStr(), per = periodAt(t), m = per.id;
 const list = championsList();
-const rows = standings(m);
+const rows = standings(per);
 const leaders = rows.filter(r => r.rank === 1);
 const live = `<div class="champ live">
-<span class="lbl">${esc(monthName(m, true))} · in progress</span>
+<span class="lbl">${esc(periodName(per, true))} · in progress</span>
 <p class="big">${leaders.length ? `${esc(joinNames(leaders.map(r => r.p.name)))} ${leaders.length > 1 ? "lead" : "leads"} with ${leaders[0].total}.` : "Up for grabs."}</p>
-<p class="sub">Crowned ${esc(monthName(nextMonth(m)))} 1</p>
+<p class="sub">Crowned ${per.kind === "month" ? esc(monthName(nextMonth(m))) + " 1" : esc(dayLabel(addDays(per.end, 1)))}</p>
 </div>`;
 const past = list.map(c => {
 const names = c.ids.map(pname);
 const verb = names.length > 1 ? "shared" : "took";
-const sub = [monthName(c.month, true)];
+const sub = [periodName(c.per, true)];
 if(c.total != null) sub.push(`${c.total} guesses`);
 if(c.runnerUp) sub.push(`${c.runnerUp.p.name} was ${c.runnerUp.total - c.total} back`);
 return `<div class="champ"><span class="lbl">${CROWN} Champion</span>
-<p class="big">${esc(joinNames(names))} ${verb} ${esc(monthName(c.month))}.</p>
+<p class="big">${esc(joinNames(names))} ${verb} ${esc(c.per.kind === "month" ? monthName(c.month) : c.per.kind === "week" ? "the week of " + shortDay(c.per.start) : periodName(c.per))}.</p>
 <p class="sub">${esc(sub.join(" · "))}</p></div>`;
 }).join("");
 const owner = "";
 return `${header()}${statusNote()}
 <section class="section"><h2>Champions wall</h2>
-<div class="board">${live}${past || `<p class="empty">No finished months yet. The first crown goes out ${esc(monthName(nextMonth(m)))} 1.</p>`}</div>
+<div class="board">${live}${past || `<p class="empty">No crowns yet. The first one goes out ${per.kind === "month" ? esc(monthName(nextMonth(m))) + " 1" : esc(dayLabel(addDays(per.end, 1)))}.</p>`}</div>
 </section>${owner}`;
 }
 function nextMonth(m){ const [y,mo] = m.split("-").map(Number); return new Date(Date.UTC(y, mo, 15)).toISOString().slice(0,7); }
@@ -798,14 +898,14 @@ if(!p) return `${header()}<button class="back" data-action="go" data-to="players
 const st = playerStats(id), titles = titlesFor(id);
 const max = Math.max(1, ...Object.values(st.dist));
 const topKey = Object.entries(st.dist).sort((a,b) => b[1]-a[1])[0];
-const m = monthOf(todayStr());
-const row = standings(m).find(r => r.p.id === id);
+const per = periodAt(todayStr()), m = per.id;
+const row = standings(per).find(r => r.p.id === id);
 const draft = state.emailDraft[id] ?? "";
 return `${header()}
 <button class="back" data-action="go" data-to="players">‹ Players</button>
 <section class="hero">${nameTiles(p.name, titles.length ? "g" : "")}
 <p class="lead-line">${titles.length ? `${titles.length}-time champion.` : "Still chasing a crown."}</p>
-<p class="lead-sub">${row ? `${row.total} guesses in ${esc(monthName(m))}, ranked ${row.rank}.` : `No ${esc(monthName(m))} scores yet.`}</p>
+<p class="lead-sub">${row ? `${row.total} guesses in ${esc(per.kind === "month" ? monthName(m) : periodName(per))}, ranked ${row.rank}.` : (per.kind === "month" ? `No ${esc(monthName(m))} scores yet.` : "No scores this period yet.")}</p>
 </section>
 <section class="card"><div class="statrow">
 <div class="stat"><b>${titles.length}</b><span>Titles</span></div>
@@ -820,8 +920,8 @@ return `<div class="bar"><span>${k === 7 ? "X" : k}</span><span class="fill ${c 
 }).join("")}</div>
 ${st.games ? "" : '<p class="note">Days carried in from the group chat count toward the month, not here.</p>'}
 </section>
-<section class="section"><h2>${CROWN} Months won</h2>
-${titles.length ? `<div class="chips">${titles.map(c => `<span class="pill done" style="font-size:12px;padding:6px 10px">${esc(monthName(c.month, true))}</span>`).join("")}</div>` : '<p class="note">None yet.</p>'}
+<section class="section"><h2>${CROWN} Crowns won</h2>
+${titles.length ? `<div class="chips">${titles.map(c => `<span class="pill done" style="font-size:12px;padding:6px 10px">${esc(periodName(c.per, true))}</span>`).join("")}</div>` : '<p class="note">None yet.</p>'}
 </section>
 <section class="card"><h2>8 PM reminder</h2>
 <p class="note">If ${esc(p.name)} hasn't played today's Wordle by 8 PM Central, an email reminder goes out to the email below, or the sign-in email if none is saved. ${p.remind ? "<strong>Reminders are on.</strong>" : "Reminders are off."}</p>
@@ -834,6 +934,90 @@ ${p.remind ? `<button class="btn ghost" data-action="remindoff" data-id="${esc(i
 </section>
 ${pushCard(id, p)}
 ${newWay() ? "" : `<button class="btn ghost" data-action="me" data-id="${esc(id)}" data-stay="1">${state.me === id ? "This phone logs as " + esc(p.name) : "This is me"}</button>`}`;
+}
+/* ---------- Groups: switcher, create, the group page ---------- */
+function curGroupName(){ return state.gname || ((state.groups || []).find(g => g.id === state.group) || {}).name || ""; }
+function groupBar(){
+if(!myPlayer() || !state.groups) return "";
+const waiting = state.role === "admin" && state.requests.length ? `<span class="pill done">${state.requests.length} asking</span>` : "";
+return `<button class="gbar" data-action="groups" aria-haspopup="dialog" aria-label="Group: ${esc(curGroupName() || "none")}. Switch groups"><span class="gname">${esc(state.group ? curGroupName() || "Loading…" : "No group yet")}</span>${waiting}<span aria-hidden="true">▾</span></button>`;
+}
+function groupSheet(){
+const rows = (state.groups || []).map(g => g.status === "active"
+? `<button class="gopt" data-action="pickgroup" data-id="${g.id}" aria-current="${g.id === state.group}"><span>${esc(g.name)}</span>${g.id === state.group ? '<span class="pill done">Here</span>' : g.role === "admin" ? '<span class="pill">Admin</span>' : ""}</button>`
+: `<div class="gopt off"><span>${esc(g.name)}</span><span class="pill">Asked to join</span></div>`).join("");
+return `<div class="ask" role="dialog" aria-modal="true" aria-label="Your groups"><div class="card"><h2>Your groups</h2>
+<div class="glist">${rows || '<p class="empty">You\'re not in a group yet.</p>'}</div>
+${state.group ? `<button class="btn ghost" data-action="go" data-to="group">${state.role === "admin" ? "Invite and group settings" : "Invite and members"}</button>` : ""}
+<button class="btn" data-action="go" data-to="create">Create a group</button>
+<button class="btn ghost" data-action="askclose">Close</button></div></div>`;
+}
+// Board, Champs and Players when this phone has no group to show.
+function noGroup(){
+const a = state.acct;
+if(!a || (a.signedIn && myPlayer() && !state.groups)) return `${header()}<p class="note">Loading…</p>`;
+if(!myPlayer()) return `${header()}<div class="card"><p class="note">Sign in on the Play tab to see the Board.</p><button class="btn" data-action="go" data-to="play">Go to Play</button></div>`;
+return `${header()}<section class="hero"><p class="lead-line">You're not in a group yet.</p>
+<p class="lead-sub">Make one and send the invite link, or open an invite link someone sent you.</p></section>
+<button class="btn" data-action="go" data-to="create">Create a group</button>`;
+}
+function viewCreate(){
+if(!myPlayer()) return `${header()}<div class="card"><p class="note">Sign in on the Play tab first.</p></div>`;
+const f = state.gForm;
+return `${header()}<button class="back" data-action="go" data-to="board">‹ Back</button>
+<section class="section"><h2>Create a group</h2></section>
+<section class="card">
+<div class="field"><label for="gname">Group name</label>
+<input id="gname" type="text" maxlength="30" autocomplete="off" data-input="gname" value="${esc(f.name)}" placeholder="Station 12 Wordle"></div>
+<div class="field"><span class="lbl" id="gk-l">Crown a champ</span>
+<div class="chips" role="group" aria-labelledby="gk-l">${KINDS.map(([k,l]) => `<button class="chip" data-action="gkind" data-k="${k}" aria-pressed="${f.kind === k}">${l}</button>`).join("")}</div></div>
+<p class="note">The group starts today, so everyone starts at 0. You're its admin: you get an invite link to share, and you let people in.</p>
+<button class="btn" data-action="creategroup" ${f.name.trim().length >= 2 && !state.saving ? "" : "disabled"}>${state.saving ? "Making it…" : "Create the group"}</button>
+</section>`;
+}
+function inviteLink(){ return location.origin + "/?join=" + state.invite; }
+function viewGroup(){
+if(!state.group) return noGroup();
+if(!state.ready) return `${header()}<p class="note">Loading…</p>`;
+const admin = state.role === "admin", t = todayStr(), arm = state.gArm, me = myPlayer();
+const kindName = k => (KINDS.find(x => x[0] === k) || KINDS[0])[1];
+const last = state.periods[state.periods.length - 1] || {kind:"month", from:""};
+const soon = last.from > t ? `<p class="note">Switching to ${esc(kindName(last.kind).toLowerCase())} ${esc(dayLabel(last.from))}, when the current period ends.</p>` : "";
+const members = playerList().map(p => {
+const tools = admin && p.id !== me ? (arm === "remove:" + p.id
+? `<button class="btn small" style="background:var(--miss)" data-action="gop" data-op="remove" data-id="${esc(p.id)}">Tap again to remove</button>`
+: `${p.role !== "admin" ? `<button class="btn ghost small" data-action="gop" data-op="makeAdmin" data-id="${esc(p.id)}">Make admin</button>` : ""}<button class="btn ghost small" data-action="garm" data-arm="remove:${esc(p.id)}">Remove</button>`) : "";
+return `<div class="mrow"><strong>${esc(p.name)}${p.id === me ? " (you)" : ""}</strong>${p.role === "admin" ? '<span class="pill">Admin</span>' : ""}${tools}</div>`;
+}).join("");
+const requests = admin && state.requests.length ? `<section class="section"><h2>Asking to join</h2><div class="talk">${state.requests.map(r => `<div class="mrow"><strong>${esc(r.name)}</strong>
+<button class="btn small" data-action="gop" data-op="approve" data-id="${esc(r.id)}">Let them in</button><button class="btn ghost small" data-action="gop" data-op="decline" data-id="${esc(r.id)}">Decline</button></div>`).join("")}</div>
+<p class="note">People you let in start today. Days of this period before that count 6 each, so joining late is never an advantage.</p></section>` : "";
+const settings = admin ? `<section class="card"><h2>Group settings</h2>
+<div class="field"><label for="grename">Name</label><div class="inline"><input id="grename" type="text" maxlength="30" autocomplete="off" data-input="rename" value="${esc(state.renameDraft)}" placeholder="${esc(state.gname)}">
+<button class="btn small" data-action="gop" data-op="rename" ${state.renameDraft.trim() ? "" : "disabled"}>Save</button></div></div>
+<div class="field"><span class="lbl" id="gp-l">Crown a champ</span>
+<div class="chips" role="group" aria-labelledby="gp-l">${KINDS.map(([k,l]) => `<button class="chip" data-action="gop" data-op="period" data-v="${k}" aria-pressed="${last.kind === k}">${l}</button>`).join("")}</div>
+${soon || `<p class="note">${state.start === t ? "Today, the group's first day, a change starts right away. After that it waits until the current period ends." : "A change waits until the current period ends, never mid-race."}</p>`}</div>
+<label class="check"><input type="checkbox" data-action="gop" data-op="students" ${state.students ? "checked" : ""}> <span><strong>Students in this group</strong><br><span class="note">Keeps this group's chat and weekly recap clean, whatever other settings say.</span></span></label>
+</section>` : "";
+const del = admin && state.group !== 1 ? (arm === "delete2"
+? `<button class="btn" style="background:var(--miss)" data-action="gop" data-op="delete">Last chance: delete ${esc(state.gname)} for good</button>`
+: arm === "delete1" ? `<button class="btn" style="background:var(--miss)" data-action="garm" data-arm="delete2">Tap again to delete the group</button>`
+: `<button class="btn ghost" data-action="garm" data-arm="delete1">Delete this group</button>`) : "";
+return `${header()}<button class="back" data-action="go" data-to="board">‹ Board</button>
+<section class="hero"><p class="lead-line">${esc(state.gname)}</p>
+<p class="lead-sub">Started ${esc(dayLabel(state.start))} · ${esc(kindName(periodAt(t).kind))} champ · ${playerList().length} ${playerList().length === 1 ? "player" : "players"}</p></section>
+<section class="card"><h2>Invite</h2>
+<p class="note">Send this link. Whoever opens it signs in and asks to join, and ${admin ? "you let them in" : "the group's admin lets them in"}.</p>
+<input id="invlink" type="text" readonly value="${esc(inviteLink())}" aria-label="Invite link">
+<div class="inline"><button class="btn small" data-action="share">Share the link</button>
+${admin ? (arm === "newcode" ? `<button class="btn small" style="background:var(--miss)" data-action="gop" data-op="newCode">Tap again: old link stops working</button>` : `<button class="btn ghost small" data-action="garm" data-arm="newcode">Make a new link</button>`) : ""}</div>
+</section>
+${requests}
+<section class="section"><h2>Players</h2><div class="talk">${members}</div></section>
+${settings}
+${arm === "leave" ? `<button class="btn" style="background:var(--miss)" data-action="leave">Tap again to leave ${esc(state.gname)}</button>` : `<button class="btn ghost" data-action="garm" data-arm="leave">Leave this group</button>`}
+${del}`;
 }
 function renderTabs(cur){
 // The Log tab is gone from Dec 1 (no more logging NYT scores). Play takes the green spot.
@@ -851,13 +1035,18 @@ const focusId = ae && ae.id ? ae.id : null;
 const sel = focusId && "selectionStart" in ae ? [ae.selectionStart, ae.selectionEnd] : null;
 const r = route();
 let html;
+const groupless = !state.group && ["board","champions","players","profile"].includes(r.view);
 if(r.view === "play") html = viewPlay();
 else if(r.view === "admin") html = viewAdmin();
+else if(r.view === "create") html = viewCreate();
+else if(r.view === "group") html = viewGroup();
+else if(groupless) html = noGroup();
 else if(r.view === "log") html = viewLog();
 else if(r.view === "champions") html = viewChampions();
 else if(r.view === "players") html = viewPlayers();
 else if(r.view === "profile") html = viewProfile(r.id);
 else html = viewBoard();
+if(!(r.view === "play" && state.game)) html = groupBar() + html;
 const app = document.getElementById("app");
 app.innerHTML = html;
 if(app.dataset.flipped) app.querySelectorAll(".t").forEach(el => el.style.animation = "none");
@@ -1011,7 +1200,7 @@ state.auth.busy = false; render();
 }
 async function setName(){
 const n = state.newName.trim(); if(!n) return;
-try{ state.acct = await call("setName", n); state.newName = ""; }catch(e){ writeFailed(e); }
+try{ state.acct = await call("setName", n); state.newName = ""; await loadDaily(); await loadGroups(); tryJoin(); }catch(e){ writeFailed(e); }
 render();
 }
 async function signOut(){
@@ -1022,7 +1211,7 @@ toast("Signed out."); render();
 }
 async function talkPost(){
 const text = state.talkDraft.trim().slice(0, TALK_MAX); if(!text) return;
-try{ apply(await call("talkPost", GROUP, text)); state.talkDraft = ""; toast("Trash talk posted. No take-backs."); }catch(e){ writeFailed(e); }
+try{ apply(await call("talkPost", state.group, text)); state.talkDraft = ""; toast("Trash talk posted. No take-backs."); }catch(e){ writeFailed(e); }
 render();
 }
 async function loadAdmin(){
@@ -1035,7 +1224,9 @@ catch(e){ writeFailed(e); }
 render();
 }
 function apply(data){
-if(!data) return;
+if(!data || data.group !== state.group) return; // an answer for a group this phone just switched away from
+state.gname = data.name || ""; state.role = data.role || ""; state.invite = data.invite || ""; state.requests = data.requests || [];
+state.periods = data.periods || []; state.students = !!data.students;
 const o = {}; (data.players || []).forEach(p => o[p.id] = p); state.players = o;
 state.scores = data.scores || [];
 state.adj = data.adj || [];
@@ -1078,6 +1269,14 @@ else if(a === "remindoff") setReminder(b.dataset.id, false);
 else if(a === "pushon") pushOn(b.dataset.id);
 else if(a === "pushoff") pushOff();
 else if(a === "pushtest") pushTest();
+else if(a === "groups"){ document.getElementById("ask-host").innerHTML = groupSheet(); }
+else if(a === "pickgroup"){ if(Number(b.dataset.id) !== state.group) setGroup(Number(b.dataset.id)); go("board"); }
+else if(a === "gkind"){ state.gForm.kind = b.dataset.k; render(); }
+else if(a === "creategroup") createGroup();
+else if(a === "share") shareInvite();
+else if(a === "garm"){ state.gArm = b.dataset.arm; render(); }
+else if(a === "gop") groupOp(b.dataset.op, b.dataset.id, b.dataset.op === "students" ? b.checked : b.dataset.op === "rename" ? state.renameDraft.trim() : b.dataset.v);
+else if(a === "leave") leaveGroup();
 });
 document.addEventListener("input", e => {
 const el = e.target, k = el.dataset && el.dataset.input; if(!k) return;
@@ -1090,6 +1289,8 @@ else if(k === "authemail"){ state.auth.email = el.value; }
 else if(k === "authcode"){ const had = state.auth.code.length === 6; state.auth.code = el.value.replace(/\D/g,"").slice(0,6); if(had !== (state.auth.code.length === 6)) render(); }
 else if(k === "newname"){ const had = !!state.newName.trim(); state.newName = el.value; if(had !== !!el.value.trim()) render(); }
 else if(k === "talkdraft"){ const had = !!state.talkDraft.trim(); state.talkDraft = el.value; if(had !== !!el.value.trim()) render(); }
+else if(k === "gname"){ const had = state.gForm.name.trim().length >= 2; state.gForm.name = el.value; if(had !== (el.value.trim().length >= 2)) render(); }
+else if(k === "rename"){ const had = !!state.renameDraft.trim(); state.renameDraft = el.value; if(had !== !!el.value.trim()) render(); }
 else if(k === "addname"){ const had = !!state.addName.trim(); state.addName = el.value; if(had !== !!el.value.trim()) render(); }
 else if(k === "email"){ state.emailDraft[el.dataset.id] = el.value; }
 else if(k === "ctotal"){ state.champForm.total = el.value; }
@@ -1102,6 +1303,7 @@ else if(k === "cplayer"){ state.champForm.player = el.value; render(); }
 });
 document.addEventListener("keydown", e => {
 if(e.key === "Enter" && e.target.id === "addname"){ e.preventDefault(); addPlayer(); return; }
+if(e.key === "Enter" && e.target.id === "gname"){ e.preventDefault(); createGroup(); return; }
 if(e.key === "Enter" && e.target.id === "authemail"){ e.preventDefault(); sendCode(); return; }
 if(e.key === "Enter" && e.target.id === "authcode"){ e.preventDefault(); checkCode(); return; }
 if(state.view !== "play" || e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
@@ -1111,11 +1313,20 @@ if(k){ e.preventDefault(); pressKey(k); }
 /* ---------- Boot ---------- */
 render();
 async function refresh(){
-if(state.saving) return;
-try{ apply(await call("getData", GROUP)); }
-catch(e){ if(!state.ready) state.error = (e && e.message) || true; }
+if(state.saving || !state.group) return;
+const g = state.group;
+try{ apply(await call("getData", g)); }
+catch(e){
+if(g !== state.group) return;
+// Removed from this group (or it was deleted): fall back to another of the player's groups.
+if(e && e.message === "You're not in that group." && myPlayer()){ await loadGroups(); if(state.group === g) setGroup(null); }
+else if(!state.ready) state.error = (e && e.message) || true;
+}
 render();
 }
+// Opened from an invite link: keep the code on this phone until the player is signed in, and tidy the address.
+const joinCode = new URLSearchParams(location.search).get("join");
+if(joinCode){ store("ww_join", joinCode); state.view = "play"; history.replaceState(null, "", location.pathname); }
 if("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 if(PUSH_OK) pushSub().then(s => { if(!s && recall("ww_push")){ store("ww_push", null); render(); } }).catch(() => {});
 refresh();
