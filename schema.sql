@@ -66,7 +66,8 @@ CREATE TABLE IF NOT EXISTS talk (
   puzzle INTEGER NOT NULL,
   text TEXT NOT NULL,
   at TEXT NOT NULL,
-  group_id INTEGER NOT NULL DEFAULT 1
+  group_id INTEGER NOT NULL DEFAULT 1,
+  kind TEXT NOT NULL DEFAULT 'player' -- player, or announcer (the weekly recap); migrations/0003_chat.sql
 );
 CREATE INDEX IF NOT EXISTS talk_at ON talk(at);
 CREATE INDEX IF NOT EXISTS talk_group ON talk(group_id, at);
@@ -128,5 +129,11 @@ CREATE TABLE IF NOT EXISTS history (
 CREATE TABLE IF NOT EXISTS push_subs (
   endpoint TEXT PRIMARY KEY,
   player TEXT NOT NULL,
+  at TEXT NOT NULL
+);
+-- A note for the next push to one phone (a join request, a chat message); public/sw.js reads it through pushNote. Good for 10 minutes.
+CREATE TABLE IF NOT EXISTS push_notes (
+  endpoint TEXT PRIMARY KEY,
+  text TEXT NOT NULL,
   at TEXT NOT NULL
 );

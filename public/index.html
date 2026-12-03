@@ -228,6 +228,8 @@ padding:8px 16px; border:1.5px solid var(--line); border-radius:999px; backgroun
 .mrow{display:flex; flex-wrap:wrap; align-items:center; gap:8px 10px; padding:12px 16px; border-top:1px solid var(--line)}
 .mrow:first-child{border-top:0}
 .mrow strong{flex:1; min-width:120px; font-size:16px}
+.rcount{min-width:22px; height:22px; padding:0 6px; box-sizing:border-box; display:inline-grid; place-items:center; border-radius:999px; background:#e0352b; color:#fff; font:800 12px/1 var(--body)}
+.rdot{display:inline-block; width:10px; height:10px; border-radius:50%; background:#e0352b}
 label.check{font:400 15px/1.4 var(--body); text-transform:none; letter-spacing:0; color:var(--ink)}
 @media (prefers-reduced-motion: reduce){ *{animation:none !important; transition:none !important} }
 @media (max-width:380px){ .t{width:33px; height:33px; font-size:18px} .lead-line{font-size:32px} .ntiles span{width:21px; height:21px; font-size:12px} }
@@ -287,7 +289,7 @@ const CROWN = '<svg class="crown" viewBox="0 0 16 12" aria-hidden="true"><path f
 const state = {
 ready:false, view:"play", profileId:null,
 players:{}, scores:[], adj:[], champs:{}, talk:[], start:"",
-group: Number(recall("ww_group")) || null, groups:null, gname:"", role:"", invite:"", requests:[], periods:[], students:false,
+group: Number(recall("ww_group")) || null, groups:null, asks:[], gname:"", role:"", invite:"", requests:[], periods:[], students:false,
 gForm:{name:"", kind:"month"}, gArm:null, renameDraft:"",
 loaded:{players:false, scores:false, adjustments:false, champions:false},
 stale:false, error:null,
@@ -663,7 +665,8 @@ else if(!a.player){
 // No more waiting for Golden (Dec 3, 2026): picking a name makes the player, and groups let people in themselves.
 daily = `<div class="field"><label for="newname">What name should the board show?</label>
 <input id="newname" type="text" maxlength="20" autocomplete="nickname" data-input="newname" value="${esc(state.newName)}" placeholder="${esc(a.name || "Name")}"></div>
-<button class="btn" data-action="setname" ${state.newName.trim() ? "" : "disabled"}>Save</button>`;
+<button class="btn" data-action="setname" ${state.newName.trim() ? "" : "disabled"}>Save</button>
+<p class="note">Played before with another email? Don't make a new name: Golden can link this account to your scores.</p>`;
 } else {
 const d = state.daily;
 daily = !d ? `<p class="note">Loading today's Wordle…</p>`
@@ -710,7 +713,8 @@ await loadDaily(); await loadGroups(); render(); syncBadge(); maybeAskPush(); tr
 // The player's groups for the switcher. Keeps the last group used on this phone, or picks their first.
 async function loadGroups(){
 if(!myPlayer()) return;
-try{ state.groups = (await call("myGroups")).groups; }catch(e){ return; }
+try{ const r = await call("myGroups"); state.groups = r.groups; state.asks = r.requests || []; }catch(e){ return; }
+showAsk();
 const active = state.groups.filter(g => g.status === "active");
 if(!active.some(g => g.id === state.group)) setGroup(active.length ? active[0].id : null);
 }
@@ -923,7 +927,7 @@ ${st.games ? "" : '<p class="note">Days carried in from the group chat count tow
 <section class="section"><h2>${CROWN} Crowns won</h2>
 ${titles.length ? `<div class="chips">${titles.map(c => `<span class="pill done" style="font-size:12px;padding:6px 10px">${esc(periodName(c.per, true))}</span>`).join("")}</div>` : '<p class="note">None yet.</p>'}
 </section>
-<section class="card"><h2>8 PM reminder</h2>
+${id === myPlayer() || (state.acct && state.acct.admin) ? `<section class="card"><h2>8 PM reminder</h2>
 <p class="note">If ${esc(p.name)} hasn't played today's Wordle by 8 PM Central, an email reminder goes out to the email below, or the sign-in email if none is saved. ${p.remind ? "<strong>Reminders are on.</strong>" : "Reminders are off."}</p>
 <div class="field"><label for="email-${esc(id)}">Email</label>
 <input id="email-${esc(id)}" type="email" autocomplete="email" data-input="email" data-id="${esc(id)}" placeholder="${p.remind ? "Type an email to change where it goes" : "Optional: name@example.com"}" value="${esc(draft)}"></div>
@@ -931,20 +935,40 @@ ${titles.length ? `<div class="chips">${titles.map(c => `<span class="pill done"
 <button class="btn small" data-action="remindon" data-id="${esc(id)}">${p.remind ? "Update email" : "Turn on reminders"}</button>
 ${p.remind ? `<button class="btn ghost" data-action="remindoff" data-id="${esc(id)}">Turn off</button>` : ""}
 </div>
-</section>
+</section>` : ""}
 ${pushCard(id, p)}
 ${newWay() ? "" : `<button class="btn ghost" data-action="me" data-id="${esc(id)}" data-stay="1">${state.me === id ? "This phone logs as " + esc(p.name) : "This is me"}</button>`}`;
 }
 /* ---------- Groups: switcher, create, the group page ---------- */
+// A join request in any group this player admins pops up, one at a time, and the app waits behind it until it's decided.
+function showAsk(){
+const r = state.asks[0], host = document.getElementById("ask-host");
+if(!r){ if(host.dataset.ask){ host.innerHTML = ""; host.dataset.ask = ""; } return; }
+const key = r.grp + ":" + r.id; if(host.dataset.ask === key) return;
+host.dataset.ask = key;
+host.innerHTML = `<div class="ask" role="alertdialog" aria-modal="true" aria-labelledby="ask-t"><div class="card">
+<h2>Join request${state.asks.length > 1 ? "s · " + state.asks.length + " waiting" : ""}</h2>
+<p class="lead-line" id="ask-t" style="font-size:30px">${esc(r.name)} wants to join ${esc(r.gname)}</p>
+<p class="note">If you let them in, they start today. Days of this period before that count 6 each, so joining late is never an advantage.</p>
+<button class="btn" data-action="askdo" data-op="approve" data-g="${r.grp}" data-id="${esc(r.id)}">Let them in</button>
+<button class="btn ghost" data-action="askdo" data-op="decline" data-g="${r.grp}" data-id="${esc(r.id)}">Decline</button></div></div>`;
+}
+async function askDo(op, g, id){
+const host = document.getElementById("ask-host"); host.dataset.ask = "";
+state.asks = state.asks.filter(r => !(r.grp === g && r.id === id));
+try{ const r = await call("groupAdmin", g, op, id); apply(r); toast(op === "approve" ? "They're in." : "Declined."); }
+catch(e){ writeFailed(e); }
+await loadGroups(); render();
+}
 function curGroupName(){ return state.gname || ((state.groups || []).find(g => g.id === state.group) || {}).name || ""; }
 function groupBar(){
 if(!myPlayer() || !state.groups) return "";
-const waiting = state.role === "admin" && state.requests.length ? `<span class="pill done">${state.requests.length} asking</span>` : "";
+const n = state.asks.length, waiting = n ? `<span class="rcount" aria-label="${n} asking to join">${n}</span>` : "";
 return `<button class="gbar" data-action="groups" aria-haspopup="dialog" aria-label="Group: ${esc(curGroupName() || "none")}. Switch groups"><span class="gname">${esc(state.group ? curGroupName() || "Loading…" : "No group yet")}</span>${waiting}<span aria-hidden="true">▾</span></button>`;
 }
 function groupSheet(){
 const rows = (state.groups || []).map(g => g.status === "active"
-? `<button class="gopt" data-action="pickgroup" data-id="${g.id}" aria-current="${g.id === state.group}"><span>${esc(g.name)}</span>${g.id === state.group ? '<span class="pill done">Here</span>' : g.role === "admin" ? '<span class="pill">Admin</span>' : ""}</button>`
+? `<button class="gopt" data-action="pickgroup" data-id="${g.id}" aria-current="${g.id === state.group}"><span>${esc(g.name)}</span><span class="inline">${state.asks.some(r => r.grp === g.id) ? '<span class="rdot" aria-label="Someone asking to join"></span>' : ""}${g.id === state.group ? '<span class="pill done">Here</span>' : g.role === "admin" ? '<span class="pill">Admin</span>' : ""}</span></button>`
 : `<div class="gopt off"><span>${esc(g.name)}</span><span class="pill">Asked to join</span></div>`).join("");
 return `<div class="ask" role="dialog" aria-modal="true" aria-label="Your groups"><div class="card"><h2>Your groups</h2>
 <div class="glist">${rows || '<p class="empty">You\'re not in a group yet.</p>'}</div>
@@ -1142,7 +1166,7 @@ render();
 }
 // Pop-up asking this phone's player to turn on push (and the red badge): next open, then once a week until it's on.
 function maybeAskPush(){
-if(maybeAskPush.shown || !state.ready || !state.acct) return;
+if(maybeAskPush.shown || !state.ready || !state.acct || state.asks.length) return;
 const id = myPlayer() || state.me, p = state.players[id];
 if(!p || (!PUSH_OK && !(IS_IOS && !IS_APP)) || (PUSH_OK && recall("ww_push"))) return;
 if(Date.now() - Number(recall("ww_pushask") || 0) < 7*864e5) return;
@@ -1241,7 +1265,7 @@ syncBadge(); maybeAskPush();
 document.addEventListener("click", e => {
 const b = e.target.closest("[data-action]"); if(!b || b.disabled) return;
 const a = b.dataset.action;
-if(b.closest("#ask-host")) document.getElementById("ask-host").innerHTML = "";
+if(b.closest("#ask-host")){ const h = document.getElementById("ask-host"); h.innerHTML = ""; h.dataset.ask = ""; }
 if(a === "askclose") return;
 if(a === "go") go(b.dataset.to);
 else if(a === "profile") go("player-" + b.dataset.id);
@@ -1277,6 +1301,7 @@ else if(a === "share") shareInvite();
 else if(a === "garm"){ state.gArm = b.dataset.arm; render(); }
 else if(a === "gop") groupOp(b.dataset.op, b.dataset.id, b.dataset.op === "students" ? b.checked : b.dataset.op === "rename" ? state.renameDraft.trim() : b.dataset.v);
 else if(a === "leave") leaveGroup();
+else if(a === "askdo") askDo(b.dataset.op, Number(b.dataset.g), b.dataset.id);
 });
 document.addEventListener("input", e => {
 const el = e.target, k = el.dataset && el.dataset.input; if(!k) return;
@@ -1315,6 +1340,8 @@ render();
 async function refresh(){
 if(state.saving || !state.group) return;
 const g = state.group;
+if(myPlayer()) await loadGroups(); // new join requests in any group this player admins
+if(g !== state.group) return;
 try{ apply(await call("getData", g)); }
 catch(e){
 if(g !== state.group) return;

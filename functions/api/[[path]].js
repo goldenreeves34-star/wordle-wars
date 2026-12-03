@@ -1,10 +1,10 @@
 // Wordle Wars API: the page's calls, backed by the D1 database "wordle-wars" (binding DB).
-// POST /api/<fn> with {args:[...]}: saveScore, saveTalk, removeScore, addPlayer, setReminder, practiceGet, practiceGuess,
-// and (these also see the signed-in account) me, authEmail, authCode, authGoogle, logout, setName, practiceStart, dailyGet, dailyGuess,
-// getData, talkPost, adminList, adminApprove, adminKick, pushOn, pushOff, pushTest.
-// Groups (Dec 3, 2026): getData and talkPost take a group id first and refuse anyone who isn't an active member of it.
-// myGroups, createGroup, joinGroup (invite code), leaveGroup, and groupAdmin (the group admin's tools: approve, decline, remove,
-// makeAdmin, rename, newCode, students, period, delete).
+// POST /api/<fn> with {args:[...]}: saveScore, saveTalk, removeScore, addPlayer, practiceGet, practiceGuess, pushNote,
+// and (these also see the signed-in account) me, authEmail, authCode, authGoogle, logout, setName, setReminder, practiceStart, dailyGet, dailyGuess,
+// getData, chatGet, chatPost, chatDelete, adminList, adminApprove, adminKick, pushOn, pushOff, pushTest.
+// Groups (Dec 3, 2026): getData and the chat calls take a group id first and refuse anyone who isn't an active member of it.
+// myGroups (with the join requests for every group the player admins), createGroup, joinGroup (invite code), leaveGroup,
+// and groupAdmin (the group admin's tools: approve, decline, remove, makeAdmin, rename, newCode, students, period, delete).
 // Same rules and answer shapes as the old Apps Script, so the page only swapped its call() helper.
 // Key-protected (header x-key = secret WW_KEY): GET /api/remind (who gets tonight's 8 PM email, on unless they opted out; goes to the reminder email or else the sign-in email; the Apps Script sends it),
 // POST /api/push/send (8 PM push to phones whose player hasn't logged or played today; the Apps Script triggers it),
@@ -12,7 +12,7 @@
 import { ANSWERS, ALLOWED } from "../../lib/words.js";
 
 const TZ = "America/Chicago";
-const TALK_MAX = 200;
+const TALK_MAX = 500; // a chat message
 // The new way: today's Wordle logs its own score. Nov 25 to 30 is a test run (kept in the daily table, no crown);
 // from Dec 1 the old Log tab is closed for new days and today's Wordle writes straight into scores.
 const TRIAL_START = "2026-11-25", CUTOVER = "2026-12-01";
@@ -40,6 +40,8 @@ function checkDate(date) {
   const start = y < first ? y : first;
   if (date > t || date < start) throw new Oops("You can only log days from this month.");
 }
+// "Students in this group": the chat refuses the obvious words.
+const DIRTY = /\b(f+u+c+k\w*|sh+i+t+\w*|bitch\w*|ass(hole)?|damn\w*|dick\w*|piss\w*|crap\w*|bastard\w*|hell|wtf|stfu|sex\w*|porn\w*)\b/i;
 const cleanTalk = text => String(text || "").replace(/[<>]/g, "").replace(/\r/g, "").trim().slice(0, TALK_MAX);
 const log = (db, action, detail) => db.prepare("INSERT INTO history (at, by, action, detail) VALUES (?, 'website', ?, ?)")
   .bind(new Date().toISOString(), action, JSON.stringify(detail));
@@ -118,7 +120,9 @@ async function login(c, email, name) {
     const p = await db.prepare("SELECT id, name FROM players WHERE lower(email) = ? AND id NOT IN (SELECT player FROM accounts) ORDER BY rowid").bind(email).first();
     // No site-wide approval since Dec 3, 2026: a new account plays right away and counts only in groups that let it in.
     a = { id: randHex(12), email, name: p ? p.name : cleanName(name), player: p ? p.id : "", status: "approved" };
-    if (!a.player && a.name) { const np = await newPlayer(db, a.name); a.player = np.id; steps.push(np.stmt); }
+    // A name already on the board makes no new player (it may be them with another email): the account waits on the name
+    // screen and shows on Golden's Admin page, where he can link it to their player.
+    if (!a.player && a.name && !(await nameTaken(db, a.name))) { const np = await newPlayer(db, a.name); a.player = np.id; steps.push(np.stmt); }
     steps.push(db.prepare("INSERT INTO accounts (id, email, name, player, status, created) VALUES (?, ?, ?, ?, ?, ?)")
       .bind(a.id, a.email, a.name, a.player, a.status, now.toISOString()), log(db, "signup", { email, player: a.player, status: a.status }));
   }
@@ -132,6 +136,9 @@ async function login(c, email, name) {
     "content-type": "application/json", "cache-control": "no-store",
     "set-cookie": `${COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=31536000`,
   } });
+}
+async function nameTaken(db, name) {
+  return !!(await db.prepare("SELECT 1 FROM players WHERE lower(name) = lower(?)").bind(name).first());
 }
 // A new player row for an account, with a unique slug id. Returns the id and the insert (to run in a batch).
 async function newPlayer(db, name) {
@@ -192,7 +199,7 @@ async function getData(c, group) {
     db.prepare("SELECT x.* FROM scores x " + mem + " WHERE m.founding = 1 OR x.date >= m.joined ORDER BY x.rowid").bind(g),
     db.prepare("SELECT * FROM adjustments WHERE group_id = ? ORDER BY rowid").bind(g),
     db.prepare("SELECT * FROM champions WHERE group_id = ? ORDER BY rowid").bind(g),
-    db.prepare("SELECT * FROM talk WHERE group_id = ? ORDER BY at DESC LIMIT 30").bind(g),
+    db.prepare("SELECT * FROM talk WHERE group_id = ? ORDER BY at DESC LIMIT 30").bind(g), // newest first; the page's unread dot on Chat
     db.prepare("SELECT x.player, x.date, x.score FROM daily x " + mem + " WHERE x.score IS NOT NULL AND x.date < ?2 ORDER BY x.date").bind(g, CUTOVER),
     db.prepare("SELECT p.id, p.name FROM memberships m JOIN players p ON p.id = m.player_id WHERE m.group_id = ? AND m.status = 'pending' ORDER BY m.rowid").bind(g),
   ]);
@@ -207,7 +214,7 @@ async function getData(c, group) {
     scores: s.results.map(x => ({ id: x.id, player: x.player, puzzle: x.puzzle, date: x.date, month: x.month, guesses: x.guesses })),
     adj: a.results.map(x => ({ player: x.player, month: x.month, total: Number(x.total) || 0, through: x.through })),
     champs: ch.results.map(x => ({ id: x.month, players: String(x.players).split(",").map(v => v.trim().toLowerCase()).filter(String), total: x.total == null ? null : Number(x.total) })),
-    talk: t.results.map(x => ({ id: x.id, player: x.player, date: x.date, puzzle: x.puzzle, text: x.text, at: x.at })),
+    talk: t.results.map(x => ({ id: x.id, player: x.player, kind: x.kind, date: x.date, puzzle: x.puzzle, text: x.text, at: x.at })),
     trial: d.results.map(x => ({ player: x.player, date: x.date, guesses: x.score })),
     today: today(),
   };
@@ -267,6 +274,15 @@ const ACTIONS = {
     return { ok: true };
   },
 
+  // The service worker asks this when a push lands: the note waiting for this phone (a join request, say), or null for the
+  // 8 PM "today's word" push. A note is read once and is good for 10 minutes. The push address is the phone's own secret.
+  async pushNote(db, endpoint) {
+    endpoint = String(endpoint || "");
+    const n = await db.prepare("SELECT text FROM push_notes WHERE endpoint = ? AND at > ?").bind(endpoint, new Date(Date.now() - 600e3).toISOString()).first();
+    await db.prepare("DELETE FROM push_notes WHERE endpoint = ?").bind(endpoint).run();
+    return { note: n ? n.text : null };
+  },
+
   // Practice Wordle: anyone, unlimited, never touches the scoreboard (practiceStart is in SESSION_ACTIONS).
   async practiceGet(db, id) {
     const g = await db.prepare("SELECT answer, guesses FROM practice WHERE id = ?").bind(String(id)).first();
@@ -288,21 +304,25 @@ const ACTIONS = {
     return { marks: v.rows[rows.length - 1].m, status: v.status, ...(v.answer ? { answer: v.answer } : {}) };
   },
 
-  async setReminder(db, id, on, email) {
-    id = String(id); email = String(email || "").trim();
-    if (on && email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Oops("That email address doesn't look right.");
-    if (!(await playerExists(db, id))) throw new Oops("That player is gone.");
-    const stmt = on
-      ? (email ? db.prepare("UPDATE players SET remind = 1, email = ? WHERE id = ?").bind(email, id) : db.prepare("UPDATE players SET remind = 1 WHERE id = ?").bind(id))
-      : db.prepare("UPDATE players SET remind = 0, email = '' WHERE id = ?").bind(id);
-    await db.batch([stmt, log(db, "setReminder", { id, on: !!on })]);
-    return { ok: true };
-  },
 };
 
 // Calls that see the signed-in account: c = { db, env, request, account }.
 const SESSION_ACTIONS = {
   me: c => meView(c.account, c.env),
+
+  // Only the signed-in player's own reminder (Golden can change anyone's).
+  async setReminder(c, id, on, email) {
+    const db = c.db, a = needPlayer(c);
+    id = String(id); email = String(email || "").trim();
+    if (id !== a.player && a.email !== ADMIN) throw new Oops("You can only change your own reminder.");
+    if (on && email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Oops("That email address doesn't look right.");
+    if (!(await playerExists(db, id))) throw new Oops("That player is gone.");
+    const stmt = on
+      ? (email ? db.prepare("UPDATE players SET remind = 1, email = ? WHERE id = ?").bind(email, id) : db.prepare("UPDATE players SET remind = 1 WHERE id = ?").bind(id))
+      : db.prepare("UPDATE players SET remind = 0, email = '' WHERE id = ?").bind(id);
+    await db.batch([stmt, log(db, "setReminder", { id, on: !!on, by: a.player })]);
+    return { ok: true };
+  },
 
   async pushOn(c, id, endpoint) {
     id = String(id); endpoint = String(endpoint || "");
@@ -393,6 +413,7 @@ const SESSION_ACTIONS = {
     if (a.player) throw new Oops("Your name is set by your player.");
     name = cleanName(name);
     if (!name) throw new Oops("Type a name first.");
+    if (await nameTaken(c.db, name)) throw new Oops("That name's taken. If it's you, ask Golden to link this account to your scores. If not, add a last initial.");
     const np = await newPlayer(c.db, name);
     await c.db.batch([np.stmt, c.db.prepare("UPDATE accounts SET name = ?, player = ? WHERE id = ?").bind(name, np.id, a.id), log(c.db, "newPlayer", { email: a.email, player: np.id })]);
     return meView({ ...a, name, player: np.id }, c.env);
@@ -455,12 +476,46 @@ const SESSION_ACTIONS = {
     return getData(c, g);
   },
 
+  // ---------- Chat (Dec 3, 2026): one group chat per group, in the talk table. kind 'announcer' is the weekly recap. ----------
+  async chatGet(c, group) {
+    const g = await needMember(c, group);
+    const r = await c.db.prepare("SELECT id, player, kind, text, at FROM talk WHERE group_id = ? ORDER BY at DESC LIMIT 100").bind(g).all();
+    return { group: g, chat: r.results.reverse() };
+  },
+
+  async chatPost(c, group, text) {
+    const g = await needMember(c, group), a = c.account, date = today();
+    text = cleanTalk(text);
+    if (!text) throw new Oops("Type a message first.");
+    if (settingsOf(await c.db.prepare("SELECT settings FROM groups WHERE id = ?").bind(g).first()).students && DIRTY.test(text))
+      throw new Oops("This group keeps it clean. Try that another way.");
+    await c.db.batch([talkStmt(c.db, g, a.player, date, text), log(c.db, "chatPost", { group: g, player: a.player, date, text })]);
+    return SESSION_ACTIONS.chatGet(c, g);
+  },
+
+  // A sender deletes their own message; the group's admin can delete any.
+  async chatDelete(c, group, id) {
+    const g = await needMember(c, group), a = c.account, db = c.db;
+    const msg = await db.prepare("SELECT player, kind, text FROM talk WHERE id = ? AND group_id = ?").bind(String(id), g).first();
+    if (!msg) throw new Oops("That message is gone.");
+    const mine = msg.kind !== "announcer" && msg.player === a.player;
+    if (!mine && (await db.prepare("SELECT role FROM memberships WHERE group_id = ? AND player_id = ?").bind(g, a.player).first()).role !== "admin")
+      throw new Oops("You can only delete your own messages.");
+    await db.batch([db.prepare("DELETE FROM talk WHERE id = ? AND group_id = ?").bind(String(id), g), log(db, "chatDelete", { group: g, by: a.player, id: String(id), player: msg.player, text: msg.text })]);
+    return SESSION_ACTIONS.chatGet(c, g);
+  },
+
   // ---------- Groups ----------
   // The signed-in player's own groups (active, and ones they asked to join). Never anyone else's.
   async myGroups(c) {
     const a = needPlayer(c);
-    const r = await c.db.prepare("SELECT g.id, g.name, m.role, m.status FROM memberships m JOIN groups g ON g.id = m.group_id WHERE m.player_id = ? ORDER BY g.id").bind(a.player).all();
-    return { groups: r.results };
+    const [r, q] = await c.db.batch([
+      c.db.prepare("SELECT g.id, g.name, m.role, m.status FROM memberships m JOIN groups g ON g.id = m.group_id WHERE m.player_id = ? ORDER BY g.id").bind(a.player),
+      // Join requests waiting in every group this player admins (the page's pop-up and red count). Nobody else sees them.
+      c.db.prepare("SELECT r.group_id AS grp, g.name AS gname, p.id, p.name FROM memberships me JOIN memberships r ON r.group_id = me.group_id AND r.status = 'pending' " +
+        "JOIN groups g ON g.id = me.group_id JOIN players p ON p.id = r.player_id WHERE me.player_id = ? AND me.role = 'admin' AND me.status = 'active' ORDER BY r.rowid").bind(a.player),
+    ]);
+    return { groups: r.results, requests: q.results };
   },
 
   // A new group starts today (Central): days before it count for nobody, so everyone starts at 0. Its maker is its admin.
@@ -486,10 +541,15 @@ const SESSION_ACTIONS = {
     const g = /^[a-f0-9]{24}$/.test(code) && await db.prepare("SELECT id, name FROM groups WHERE invite = ?").bind(code).first();
     if (!g) throw new Oops("That invite link doesn't work anymore. Ask for a new one.");
     const m = await db.prepare("SELECT status FROM memberships WHERE group_id = ? AND player_id = ?").bind(g.id, a.player).first();
-    if (!m) await db.batch([
-      db.prepare("INSERT INTO memberships (group_id, player_id, role, status, joined, founding) VALUES (?, ?, 'member', 'pending', '', 0)").bind(g.id, a.player),
-      log(db, "joinRequest", { group: g.id, by: a.player }),
-    ]);
+    if (!m) {
+      await db.batch([
+        db.prepare("INSERT INTO memberships (group_id, player_id, role, status, joined, founding) VALUES (?, ?, 'member', 'pending', '', 0)").bind(g.id, a.player),
+        log(db, "joinRequest", { group: g.id, by: a.player }),
+      ]);
+      const admins = (await db.prepare("SELECT player_id FROM memberships WHERE group_id = ? AND role = 'admin' AND status = 'active'").bind(g.id).all()).results.map(x => x.player_id);
+      const who = await db.prepare("SELECT name FROM players WHERE id = ?").bind(a.player).first();
+      await pushTo(db, c.env, admins, (who ? who.name : "Someone") + " wants to join " + g.name + ". Open Wordle Wars to let them in.");
+    }
     return { group: g.id, name: g.name, status: m ? m.status : "pending" };
   },
 
@@ -619,6 +679,18 @@ async function sendPush(env, endpoint) {
   const sig = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, enc(head + "." + claims)));
   const r = await fetch(endpoint, { method: "POST", headers: { authorization: "vapid t=" + head + "." + claims + "." + b64u(sig) + ", k=" + env.VAPID_PUBLIC, ttl: "3600", urgency: "high" } });
   return r.status;
+}
+// A push with a note (shown by public/sw.js) to every phone with push on for these players. Never fails the call it rides on.
+async function pushTo(db, env, players, text) {
+  try {
+    const subs = (await db.prepare("SELECT endpoint FROM push_subs WHERE player IN (SELECT value FROM json_each(?))").bind(JSON.stringify(players)).all()).results;
+    for (const s of subs) {
+      await db.prepare("INSERT INTO push_notes (endpoint, text, at) VALUES (?, ?, ?) ON CONFLICT(endpoint) DO UPDATE SET text = excluded.text, at = excluded.at")
+        .bind(s.endpoint, text, new Date().toISOString()).run();
+      const status = await sendPush(env, s.endpoint).catch(() => 0);
+      if (status === 404 || status === 410) await db.prepare("DELETE FROM push_subs WHERE endpoint = ?").bind(s.endpoint).run();
+    }
+  } catch (e) { console.error("pushTo", e); }
 }
 // Phones whose player has neither logged a score today nor finished today's Wordle.
 async function pushDue(db, env) {

@@ -278,3 +278,49 @@ test("the family's monthly board and champs are unchanged", () => {
   assert.deepEqual(p.championsList().map(c => [c.month, c.ids]), [["2026-11", ["ann"]], ["2026-10", ["bob"]]]);
   assert.deepEqual(p.periodAt("2026-12-03"), { kind: "month", start: "2026-12-01", end: "2026-12-31", id: "2026-12" });
 });
+
+// ---------- Fix list, Dec 3, 2026 ----------
+test("join requests: an admin gets every group's requests, a non-admin never sees any, and admin phones get a push note", async () => {
+  db.raw.exec(`INSERT INTO groups (id, name, created_by, created_at, invite) VALUES (60, 'Req A', 'bob', '2026-11-02T12:00:00Z', 'aaaaaaaaaaaaaaaaaaaa0060'), (61, 'Req B', 'bob', '2026-11-02T12:00:00Z', 'aaaaaaaaaaaaaaaaaaaa0061');
+    INSERT INTO memberships VALUES (60, 'bob', 'admin', 'active', '2026-11-02', 0), (61, 'bob', 'admin', 'active', '2026-11-02', 0), (61, 'ann', 'member', 'active', '2026-11-02', 0);
+    INSERT INTO push_subs (endpoint, player, at) VALUES ('https://fcm.googleapis.com/bob-phone', 'bob', 'x'), ('https://fcm.googleapis.com/ann-phone', 'ann', 'x');`);
+  await api("cat", "joinGroup", "aaaaaaaaaaaaaaaaaaaa0060");
+  await api("dan", "joinGroup", "aaaaaaaaaaaaaaaaaaaa0061");
+  const reqs = (await api("bob", "myGroups")).body.requests.filter(r => r.grp >= 60);
+  assert.deepEqual(reqs, [{ grp: 60, gname: "Req A", id: "cat", name: "Cat" }, { grp: 61, gname: "Req B", id: "dan", name: "Dan" }]);
+  assert.deepEqual((await api("ann", "myGroups")).body.requests, []); // a member of Req B, not its admin
+  assert.deepEqual((await api("cat", "myGroups")).body.requests, []);
+  assert.equal((await api("ann", "getData", 61)).body.requests.length, 0);
+  // The admin's phone got a note for the service worker; the member's phone didn't. A note is read once.
+  assert.deepEqual((await api(null, "pushNote", "https://fcm.googleapis.com/bob-phone")).body, { note: "Dan wants to join Req B. Open Wordle Wars to let them in." });
+  assert.deepEqual((await api(null, "pushNote", "https://fcm.googleapis.com/bob-phone")).body, { note: null });
+  assert.deepEqual((await api(null, "pushNote", "https://fcm.googleapis.com/ann-phone")).body, { note: null });
+  await api("bob", "groupAdmin", 60, "approve", "cat");
+  assert.deepEqual((await api("bob", "myGroups")).body.requests.filter(r => r.grp >= 60).map(r => r.id), ["dan"]);
+});
+
+test("setReminder only changes the signed-in player's own reminder", async () => {
+  const r = await api("ann", "setReminder", "bob", true, "evil@x.com");
+  assert.equal(r.body.error, "You can only change your own reminder.");
+  assert.equal(db.raw.prepare("SELECT email FROM players WHERE id = 'bob'").get().email, "");
+  assert.equal((await api(null, "setReminder", "ann", false)).status, 400);
+  assert.equal((await api("ann", "setReminder", "ann", true, "ann@x.com")).status, 200);
+  assert.equal(db.raw.prepare("SELECT email FROM players WHERE id = 'ann'").get().email, "ann@x.com");
+});
+
+test("a new account can't take a name already on the board (no new duplicate players)", async () => {
+  db.raw.prepare("INSERT INTO accounts (id, email, name, player, status, created) VALUES ('fay', 'fay@x.com', '', '', 'approved', 'x')").run();
+  const token = createHash("sha256").update("fay").digest("hex");
+  db.raw.prepare("INSERT INTO sessions (token, account, expires) VALUES (?, 'fay', '2999-01-01')").run(createHash("sha256").update(token).digest("hex"));
+  cookie.fay = "ww_s=" + token;
+  const n = db.raw.prepare("SELECT count(*) AS n FROM players").get().n;
+  assert.match((await api("fay", "setName", "ann")).body.error, /taken/);
+  assert.equal(db.raw.prepare("SELECT count(*) AS n FROM players").get().n, n);
+  // Google sign-in with a name that's on the board: the account is made, but no player (Golden links it on Admin).
+  env.GOOGLE_CLIENT_ID = "cid";
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ aud: "cid", iss: "accounts.google.com", email_verified: "true", email: "bob.other@x.com", given_name: "Bob" }));
+  try { await api(null, "authGoogle", "token"); } finally { globalThis.fetch = realFetch; }
+  assert.equal(db.raw.prepare("SELECT player FROM accounts WHERE email = 'bob.other@x.com'").get().player, "");
+  assert.equal(db.raw.prepare("SELECT count(*) AS n FROM players").get().n, n);
+});
