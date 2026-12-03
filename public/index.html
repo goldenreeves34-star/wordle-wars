@@ -82,6 +82,7 @@ color:var(--on-tile); background:var(--tile); border-radius:3px; animation:flip 
 padding:14px 16px; align-items:center; border-top:1px solid var(--line)}
 .row:first-child{border-top:0}
 .row:focus-visible{outline:2px solid var(--ink); outline-offset:-3px}
+.subhead{font:700 12px var(--body); letter-spacing:.06em; text-transform:uppercase; color:var(--muted); margin:6px 0 -4px}
 .rank{font:800 15px var(--display); color:var(--muted); font-variant-numeric:tabular-nums}
 .who{display:flex; flex-direction:column; gap:6px; min-width:0}
 .ntiles{display:flex; gap:3px; flex-wrap:wrap}
@@ -396,11 +397,15 @@ function viewBoard(){
 const t = todayStr(), m = monthOf(t);
 const rows = standings(m);
 const yesterday = addDays(t, -1);
+// Split the board: people who've played today vs. not yet, so nobody leads just by not playing. Ranks count within each group.
+const regroup = list => { let rank = 0, prev = null; return list.map((r,i) => { if(r.total !== prev){ rank = i+1; prev = r.total; } return {...r, rank}; }); };
+const played = regroup(rows.filter(r => r.todayScore != null)), notYet = regroup(rows.filter(r => r.todayScore == null));
 let hero = "";
 if(rows.length){
-const leaders = rows.filter(r => r.rank === 1);
-const next = rows.find(r => r.rank > 1);
-const through = monthOf(yesterday) === m ? shortDay(yesterday) : shortDay(t);
+const group = played.length ? played : notYet;
+const leaders = group.filter(r => r.rank === 1);
+const next = group.find(r => r.rank > 1);
+const through = played.length ? shortDay(t) : monthOf(yesterday) === m ? shortDay(yesterday) : shortDay(t);
 if(leaders.length > 1){
 hero = `<p class="lead-line">${esc(joinNames(leaders.map(r => r.p.name)))} are tied up top.</p>
 <p class="lead-sub">${leaders[0].total} guesses each through ${esc(through)}${next ? `. ${esc(next.p.name)} is ${next.total - leaders[0].total} back.` : "."}</p>`;
@@ -413,7 +418,7 @@ hero = `<p class="lead-line">${esc(monthName(m))} starts clean.</p><p class="lea
 } else {
 hero = `<p class="lead-line">Loading the board…</p>`;
 }
-const board = rows.length ? `<div class="board" role="list">${rows.map(r => {
+const rowHtml = r => {
 const cls = r.rank === 1 ? "g" : r.rank === 2 ? "y" : "";
 const todayPill = r.todayScore != null
 ? `<span class="pill done">Today ${r.todayScore >= 7 ? "X" : r.todayScore}</span>`
@@ -427,7 +432,9 @@ return `<button class="row" role="listitem" data-action="profile" data-id="${esc
 <span class="total">${r.total}<small>guesses</small></span>
 <span class="strip" style="--n:${r.cells.length}" aria-hidden="true">${r.cells.map(c => `<i class="${cellClass(c)}" title="${esc(cellTitle(c))}"></i>`).join("")}</span>
 </button>`;
-}).join("")}</div>
+};
+const group = (title, list) => list.length ? `<h3 class="subhead">${title}</h3><div class="board" role="list">${list.map(rowHtml).join("")}</div>` : "";
+const board = rows.length ? `${group("Played today", played)}${group(played.length ? "Not played yet" : "Nobody's played today yet", notYet)}
 <div class="legend" aria-label="Day squares key">
 <span><i style="background:var(--green)"></i>1 to 3</span>
 <span><i style="background:var(--yellow)"></i>4 or 5</span>
