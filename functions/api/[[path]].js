@@ -280,9 +280,9 @@ const ACTIONS = {
   // 8 PM "today's word" push. A note is read once and is good for 10 minutes. The push address is the phone's own secret.
   async pushNote(db, endpoint) {
     endpoint = String(endpoint || "");
-    const n = await db.prepare("SELECT text FROM push_notes WHERE endpoint = ? AND at > ?").bind(endpoint, new Date(Date.now() - 600e3).toISOString()).first();
+    const n = await db.prepare("SELECT text, kind FROM push_notes WHERE endpoint = ? AND at > ?").bind(endpoint, new Date(Date.now() - 600e3).toISOString()).first();
     await db.prepare("DELETE FROM push_notes WHERE endpoint = ?").bind(endpoint).run();
-    return { note: n ? n.text : null };
+    return { note: n ? n.text : null, kind: n ? n.kind : "" }; // kind "chat": sw.js adds one to the icon's red badge
   },
 
   // Practice Wordle: anyone, unlimited, never touches the scoreboard (practiceStart is in SESSION_ACTIONS).
@@ -493,7 +493,7 @@ const SESSION_ACTIONS = {
         c.db.prepare("SELECT (SELECT name FROM groups WHERE id = ?) AS gname, (SELECT name FROM players WHERE id = ?) AS pname").bind(g, a.player),
       ]);
       const i = info.results[0], body = (i.pname || "Someone") + " in " + i.gname + ": " + text;
-      if (to.results.length) await pushTo(c.db, c.env, to.results.map(x => x.player_id), body.length > 140 ? body.slice(0, 139) + "…" : body);
+      if (to.results.length) await pushTo(c.db, c.env, to.results.map(x => x.player_id), body.length > 140 ? body.slice(0, 139) + "…" : body, "chat");
     }
     return SESSION_ACTIONS.chatGet(c, g);
   },
@@ -519,10 +519,15 @@ const SESSION_ACTIONS = {
 
   // ---------- Groups ----------
   // The signed-in player's own groups (active, and ones they asked to join). Never anyone else's.
-  async myGroups(c) {
-    const a = needPlayer(c);
+  // seen (optional, from the page): {group id: the newest chat message time this phone has seen}; each active group then
+  // carries unread, the messages since then that aren't the player's own (the icon's red badge counts them).
+  async myGroups(c, seen) {
+    const a = needPlayer(c), sn = {};
+    if (seen && typeof seen === "object") for (const [k, v] of Object.entries(seen)) if (/^\d+$/.test(k)) sn[k] = String(v).slice(0, 40);
+    const unread = seen ? ", CASE WHEN m.status = 'active' THEN (SELECT count(*) FROM talk t WHERE t.group_id = g.id AND t.at > COALESCE(json_extract(?2, '$.\"' || g.id || '\"'), '') " +
+      "AND (t.kind = 'announcer' OR t.player <> ?1)) ELSE 0 END AS unread" : "";
     const [r, q] = await c.db.batch([
-      c.db.prepare("SELECT g.id, g.name, m.role, m.status, m.chat_push FROM memberships m JOIN groups g ON g.id = m.group_id WHERE m.player_id = ? ORDER BY g.id").bind(a.player),
+      c.db.prepare("SELECT g.id, g.name, m.role, m.status, m.chat_push" + unread + " FROM memberships m JOIN groups g ON g.id = m.group_id WHERE m.player_id = ?1 ORDER BY g.id").bind(...(seen ? [a.player, JSON.stringify(sn)] : [a.player])),
       // Join requests waiting in every group this player admins (the page's pop-up and red count). Nobody else sees them.
       c.db.prepare("SELECT r.group_id AS grp, g.name AS gname, p.id, p.name FROM memberships me JOIN memberships r ON r.group_id = me.group_id AND r.status = 'pending' " +
         "JOIN groups g ON g.id = me.group_id JOIN players p ON p.id = r.player_id WHERE me.player_id = ? AND me.role = 'admin' AND me.status = 'active' ORDER BY r.rowid").bind(a.player),
@@ -700,12 +705,12 @@ async function sendPush(env, endpoint) {
   return r.status;
 }
 // A push with a note (shown by public/sw.js) to every phone with push on for these players. Never fails the call it rides on.
-async function pushTo(db, env, players, text) {
+async function pushTo(db, env, players, text, kind = "") {
   try {
     const subs = (await db.prepare("SELECT endpoint FROM push_subs WHERE player IN (SELECT value FROM json_each(?))").bind(JSON.stringify(players)).all()).results;
     for (const s of subs) {
-      await db.prepare("INSERT INTO push_notes (endpoint, text, at) VALUES (?, ?, ?) ON CONFLICT(endpoint) DO UPDATE SET text = excluded.text, at = excluded.at")
-        .bind(s.endpoint, text, new Date().toISOString()).run();
+      await db.prepare("INSERT INTO push_notes (endpoint, text, at, kind) VALUES (?, ?, ?, ?) ON CONFLICT(endpoint) DO UPDATE SET text = excluded.text, at = excluded.at, kind = excluded.kind")
+        .bind(s.endpoint, text, new Date().toISOString(), kind).run();
       const status = await sendPush(env, s.endpoint).catch(() => 0);
       if (status === 404 || status === 410) await db.prepare("DELETE FROM push_subs WHERE endpoint = ?").bind(s.endpoint).run();
     }

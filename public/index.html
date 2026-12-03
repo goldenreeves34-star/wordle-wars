@@ -294,7 +294,7 @@ const CROWN = '<svg class="crown" viewBox="0 0 16 12" aria-hidden="true"><path f
 const state = {
 ready:false, view:"play", profileId:null,
 players:{}, scores:[], adj:[], champs:{}, talk:[], start:"",
-group: Number(recall("ww_group")) || null, groups:null, asks:[], gname:"", role:"", invite:"", requests:[], periods:[], students:false, recap:true, roast:"clean",
+group: Number(recall("ww_group")) || null, groups:null, unread:{}, asks:[], gname:"", role:"", invite:"", requests:[], periods:[], students:false, recap:true, roast:"clean",
 gForm:{name:"", kind:"month"}, gArm:null, renameDraft:"",
 loaded:{players:false, scores:false, adjustments:false, champions:false},
 stale:false, error:null,
@@ -596,7 +596,7 @@ const g = state.group; if(!g || !myPlayer()) return;
 try{
 const r = await call("chatGet", g); if(r.group !== state.group) return;
 const was = JSON.stringify(state.chat), first = !state.chatLoaded || state.chatJump; state.chatJump = false; state.chat = r.chat; state.chatLoaded = true;
-if(state.view === "chat"){ const last = state.chat[state.chat.length - 1]; if(last) store("ww_seen_" + g, last.at); }
+if(state.view === "chat"){ const last = state.chat[state.chat.length - 1]; if(last){ store("ww_seen_" + g, last.at); if(state.unread[g]){ state.unread[g] = 0; syncBadge(); } } }
 if(was !== JSON.stringify(state.chat) || first || state.view !== "chat"){ const atEnd = window.innerHeight + window.scrollY >= document.body.scrollHeight - 80; render(); if(state.view === "chat" && (atEnd || first)) window.scrollTo(0, document.body.scrollHeight); }
 }catch(e){}
 }
@@ -751,12 +751,13 @@ return `${header()}<button class="back" data-action="go" data-to="play">‹ Play
 }
 async function loadMe(){
 try{ state.acct = await call("me"); }catch(e){ state.acct = {signedIn:false}; }
-await loadDaily(); await loadGroups(); render(); syncBadge(); maybeAskPush(); tryJoin();
+await loadDaily(); await loadGroups(); render(); syncBadge(); maybeAskPush(); tryJoin(); fixPushKey();
 }
 // The player's groups for the switcher. Keeps the last group used on this phone, or picks their first.
 async function loadGroups(){
 if(!myPlayer()) return;
-try{ const r = await call("myGroups"); state.groups = r.groups; state.asks = r.requests || []; }catch(e){ return; }
+const seen = {}; try{ Object.keys(localStorage).forEach(k => { if(k.startsWith("ww_seen_")) seen[k.slice(8)] = localStorage.getItem(k); }); }catch(e){}
+try{ const r = await call("myGroups", seen); state.groups = r.groups; state.asks = r.requests || []; const u = {}; r.groups.forEach(g => { if(g.unread != null) u[g.id] = g.unread; }); state.unread = u; }catch(e){ return; }
 showAsk();
 const active = state.groups.filter(g => g.status === "active");
 if(!active.some(g => g.id === state.group)) setGroup(active.length ? active[0].id : null);
@@ -1236,9 +1237,11 @@ if(await Notification.requestPermission() !== "granted"){ toast("Push wasn't all
 const key = state.acct && state.acct.vapidKey;
 if(!key) throw new Error("Push isn't set up yet.");
 const reg = await navigator.serviceWorker.ready;
-const sub = (await reg.pushManager.getSubscription()) || await reg.pushManager.subscribe({userVisibleOnly:true, applicationServerKey:keyBytes(key)});
+let sub = await reg.pushManager.getSubscription();
+if(sub && recall("ww_pushkey") !== key){ await sub.unsubscribe(); sub = null; } // made with an older push key
+sub = sub || await reg.pushManager.subscribe({userVisibleOnly:true, applicationServerKey:keyBytes(key)});
 await call("pushOn", id, sub.endpoint);
-store("ww_push", id); syncBadge(); toast("Push is on. Tap Send a test to check."); ok = true;
+store("ww_pushkey", key); store("ww_push", id); syncBadge(); toast("Push is on. Tap Send a test to check."); ok = true;
 }catch(e){ writeFailed(e); }
 render();
 return ok;
@@ -1252,13 +1255,28 @@ if(Date.now() - Number(recall("ww_pushask") || 0) < 7*864e5) return;
 maybeAskPush.shown = true; store("ww_pushask", String(Date.now()));
 document.getElementById("ask-host").innerHTML = `<div class="ask" role="dialog" aria-modal="true">${pushCard(id, p).replace("</section>", '<button class="btn ghost" data-action="askclose">Not now</button></section>')}</div>`;
 }
-// The red 1 on the app icon: on while this phone's player still owes today's word, cleared once it's done.
+// The red badge on the app icon: 1 while this phone's player still owes today's word, plus unread chat messages in their
+// groups. Saved in the "ww-badge" cache so sw.js can add a chat or 8 PM push to the same count.
 function syncBadge(){
 const id = recall("ww_push");
 if(!navigator.setAppBadge || !id || !state.ready) return;
 const t = todayStr();
 const done = state.scores.some(s => s.player === id && s.date === t) || (myPlayer() === id && state.daily && state.daily.status !== "playing");
-(done ? navigator.clearAppBadge() : navigator.setAppBadge(1)).catch(() => {});
+const chat = myPlayer() === id ? Object.values(state.unread).reduce((a, b) => a + b, 0) : 0, n = (done ? 0 : 1) + chat;
+(n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {});
+if(self.caches) caches.open("ww-badge").then(c => c.put("/badge", new Response(JSON.stringify({n, daily: done ? 0 : 1})))).catch(() => {});
+}
+// New push key (Dec 3, 2026): a phone subscribed with an older key can't get pushes, so renew it quietly. Permission is
+// already granted, so there's no prompt. If it can't, push shows as off here and the Turn on push ask comes back.
+async function fixPushKey(){
+const id = recall("ww_push"), key = state.acct && state.acct.vapidKey;
+if(!PUSH_OK || !id || !key || recall("ww_pushkey") === key || Notification.permission !== "granted") return;
+try{
+const reg = await navigator.serviceWorker.ready, old = await reg.pushManager.getSubscription();
+if(old){ await call("pushOff", old.endpoint).catch(() => {}); await old.unsubscribe(); }
+const sub = await reg.pushManager.subscribe({userVisibleOnly:true, applicationServerKey:keyBytes(key)});
+await call("pushOn", id, sub.endpoint); store("ww_pushkey", key);
+}catch(e){ store("ww_push", null); render(); }
 }
 async function pushOff(){
 try{

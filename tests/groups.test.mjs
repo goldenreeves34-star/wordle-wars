@@ -292,9 +292,9 @@ test("join requests: an admin gets every group's requests, a non-admin never see
   assert.deepEqual((await api("cat", "myGroups")).body.requests, []);
   assert.equal((await api("ann", "getData", 61)).body.requests.length, 0);
   // The admin's phone got a note for the service worker; the member's phone didn't. A note is read once.
-  assert.deepEqual((await api(null, "pushNote", "https://fcm.googleapis.com/bob-phone")).body, { note: "Dan wants to join Req B. Open Wordle Wars to let them in." });
-  assert.deepEqual((await api(null, "pushNote", "https://fcm.googleapis.com/bob-phone")).body, { note: null });
-  assert.deepEqual((await api(null, "pushNote", "https://fcm.googleapis.com/ann-phone")).body, { note: null });
+  assert.deepEqual((await api(null, "pushNote", "https://fcm.googleapis.com/bob-phone")).body, { note: "Dan wants to join Req B. Open Wordle Wars to let them in.", kind: "" });
+  assert.deepEqual((await api(null, "pushNote", "https://fcm.googleapis.com/bob-phone")).body, { note: null, kind: "" });
+  assert.deepEqual((await api(null, "pushNote", "https://fcm.googleapis.com/ann-phone")).body, { note: null, kind: "" });
   await api("bob", "groupAdmin", 60, "approve", "cat");
   assert.deepEqual((await api("bob", "myGroups")).body.requests.filter(r => r.grp >= 60).map(r => r.id), ["dan"]);
 });
@@ -363,6 +363,7 @@ test("chat pushes: off by default, only to members who turned them on (not the s
   assert.equal((await api("ann", "chatPushSet", 80, true)).body.error, "You're not in that group.");
   db.raw.exec("UPDATE groups SET chat_pushed = '' WHERE id = 80");
   await api("bob", "chatPost", 80, "you up?");
+  assert.equal(db.raw.prepare("SELECT kind FROM push_notes WHERE endpoint = 'https://fcm.googleapis.com/cat-phone'").get().kind, "chat"); // sw.js adds it to the red badge
   await api("bob", "chatPost", 80, "second in the same minute"); // bundled: no second push
   assert.equal(await note("cat"), "Bob in Push Crew: you up?");
   assert.equal(await note("dan"), null); // left it off
@@ -386,4 +387,18 @@ test("recap is on and clean by default; the admin sets roast level; students gro
   d = (await api("bob", "groupAdmin", 90, "students", "", true)).body;
   assert.equal(d.roast, "clean"); // students wins
   assert.deepEqual(JSON.parse(db.raw.prepare("SELECT settings FROM groups WHERE id = 90").get().settings), { roast: "unhinged", recap: false, students: true });
+});
+
+// ---------- Red badge for chat (prompt 4) ----------
+test("myGroups counts unread chat messages per group since what this phone has seen, never your own", async () => {
+  db.raw.exec(`INSERT INTO groups (id, name, created_by, created_at, invite) VALUES (91, 'Badge Crew', 'bob', '2026-11-02T12:00:00Z', 'aaaaaaaaaaaaaaaaaaaa0091');
+    INSERT INTO memberships (group_id, player_id, role, status, joined, founding) VALUES (91, 'bob', 'admin', 'active', '2026-11-02', 0), (91, 'cat', 'member', 'active', '2026-11-02', 0);
+    INSERT INTO talk (id, player, date, puzzle, text, at, group_id, kind) VALUES ('b1', 'bob', '2026-12-01', 1, 'one', '2026-12-01T01:00:00Z', 91, 'player'),
+      ('b2', 'bob', '2026-12-02', 1, 'two', '2026-12-02T01:00:00Z', 91, 'player'), ('b3', 'cat', '2026-12-02', 1, 'mine', '2026-12-02T02:00:00Z', 91, 'player'),
+      ('b4', '', '2026-12-03', 1, 'recap', '2026-12-03T01:00:00Z', 91, 'announcer');`);
+  const un = async seen => (await api("cat", "myGroups", seen)).body.groups.find(g => g.id === 91).unread;
+  assert.equal(await un({}), 3); // never opened: bob's two and the Announcer, not cat's own
+  assert.equal(await un({ 91: "2026-12-01T01:00:00Z" }), 2);
+  assert.equal(await un({ 91: "2026-12-03T01:00:00Z" }), 0);
+  assert.equal((await api("cat", "myGroups")).body.groups.find(g => g.id === 91).unread, undefined); // no seen sent: no count
 });

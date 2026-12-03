@@ -137,5 +137,6 @@ CREATE TABLE IF NOT EXISTS push_subs (
 CREATE TABLE IF NOT EXISTS push_notes (
   endpoint TEXT PRIMARY KEY,
   text TEXT NOT NULL,
-  at TEXT NOT NULL
+  at TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT '' -- 'chat' for a chat message (sw.js adds it to the red badge); migrations/0005_push_kind.sql
 );
