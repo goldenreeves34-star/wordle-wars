@@ -213,6 +213,10 @@ max-width:calc(100% - 32px); z-index:9; animation:pop .25s ease both}
 .tmsg:first-child{border-top:0}
 .tmsg .thead{display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px; color:var(--muted)}
 .tmsg .tbody{font-size:16px; line-height:1.4; overflow-wrap:anywhere; white-space:pre-wrap}
+.tmsg .thead strong{color:var(--ink); font-size:14px}
+.tmsg.mine{background:color-mix(in srgb, var(--green) 9%, var(--card))}
+.tmsg.ann{background:color-mix(in srgb, var(--yellow) 16%, var(--card)); border-left:4px solid var(--yellow)}
+.tab .udot{position:absolute; top:12px; right:calc(50% - 26px); width:9px; height:9px; border-radius:50%; background:#e0352b}
 .tcount{font-size:12px; color:var(--muted); text-align:right; font-variant-numeric:tabular-nums}
 .rules{font-size:13px; color:var(--muted); display:flex; flex-direction:column; gap:4px}
 /* Groups: the switcher at the top, its sheet, and the group page */
@@ -277,7 +281,7 @@ if(names.length <= 1) return names[0] || "";
 if(names.length === 2) return names[0] + " and " + names[1];
 return names.slice(0,-1).join(", ") + " and " + names[names.length-1];
 }
-const TALK_MAX = 200;
+const TALK_MAX = 500; // a chat message
 // The new way: today's Wordle logs its own score. Nov 25 to 30 is a test run with no crown; from Dec 1 it decides the month.
 const TRIAL_START = "2026-11-25", CUTOVER = "2026-12-01";
 // Champ periods a group can pick (Dec 3, 2026). Weeks run Monday to Sunday; two-week blocks are fixed, from Monday Nov 30, 2026.
@@ -294,7 +298,7 @@ gForm:{name:"", kind:"month"}, gArm:null, renameDraft:"",
 loaded:{players:false, scores:false, adjustments:false, champions:false},
 stale:false, error:null,
 game:null,
-acct:null, auth:{email:"", code:"", sent:false, busy:false}, newName:"", daily:null, trial:[], admin:null, kickArm:null, talkDraft:"",
+acct:null, auth:{email:"", code:"", sent:false, busy:false}, newName:"", daily:null, trial:[], admin:null, kickArm:null, chat:[], chatLoaded:false, chatDraft:"",
 me: recall("ww_me"),
 form:{date:null, guesses:null, talk:""},
 addName:"", emailDraft:{}, champForm:{month:"", player:"", total:""},
@@ -401,6 +405,7 @@ function go(h){
 if(h.startsWith("player-")){ state.view = "profile"; state.profileId = h.slice(7); }
 else state.view = h;
 if(h === "admin"){ state.kickArm = null; loadAdmin(); }
+if(h === "chat"){ state.chatJump = true; loadChat(); }
 state.gArm = null;
 render(); window.scrollTo(0,0);
 }
@@ -512,7 +517,6 @@ ${state.start && per.start === state.start && per.end >= t ? `<p class="note">Th
 ${newWay() ? `<button class="btn" data-action="go" data-to="play">Play today's Wordle</button>` : `<button class="btn" data-action="go" data-to="log">${waiting ? "Log today's score" : "Everyone's in. Change a score"}</button>`}
 </section>
 ${trialBoard()}
-${talkFeed()}
 <section class="rules">${newWay() ? `
 <p>Play today's Wordle on the Play tab and your score logs itself. Lowest total guesses for the ${per.kind === "month" ? "month" : per.kind === "week" ? "week" : "two weeks"} wins. An X counts as 7.</p>
 <p>Once a day ends, a day you didn't play counts as 7.</p>
@@ -554,20 +558,58 @@ if(s < 86400) return Math.floor(s/3600) + "h ago";
 const days = Math.floor(s/86400);
 return days === 1 ? "yesterday" : days + "d ago";
 }
-function talkFeed(){
-const list = (state.talk || []).slice(0, 20);
-const body = list.length ? list.map(x => {
-const sc = state.scores.find(s => s.player === x.player && s.date === x.date);
-const g = sc ? Number(sc.guesses) : null;
-const cls = g == null ? "" : g <= 3 ? "g" : g <= 5 ? "y" : "";
-return `<div class="tmsg">
-<div class="thead"><span class="sr">${esc(pname(x.player))}</span>${nameTiles(pname(x.player), cls + " sm")}<span>${esc(timeAgo(x.at))}${g != null ? ` · ${g >= 7 ? "X" : g} on ${esc(shortDay(x.date))}` : ""}</span></div>
+/* ---------- Chat: one group chat per group (Dec 3, 2026). Checks for new messages every 5 seconds while it's open. ---------- */
+function chatSeen(){ return recall("ww_seen_" + state.group) || ""; }
+function chatUnread(){
+const last = state.view === "chat" ? state.chat[state.chat.length - 1] : (state.talk || [])[0];
+return !!(last && last.at > chatSeen() && (last.kind === "announcer" || last.player !== myPlayer()));
+}
+function chatTime(iso){
+const d = new Date(iso); if(isNaN(d)) return "";
+const day = new Intl.DateTimeFormat("en-CA",{timeZone:TZ,year:"numeric",month:"2-digit",day:"2-digit"}).format(d);
+const time = d.toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit",timeZone:TZ});
+return day === todayStr() ? time : shortDay(day) + ", " + time;
+}
+function viewChat(){
+const me = myPlayer(), admin = state.role === "admin";
+const list = state.chat.map(x => {
+const ann = x.kind === "announcer", del = ann ? admin : x.player === me || admin;
+const tools = !del ? "" : state.gArm === "del:" + x.id
+? `<button class="linkish" style="color:var(--miss)" data-action="chatdel" data-id="${esc(x.id)}">Tap again to delete</button>`
+: `<button class="linkish" data-action="garm" data-arm="del:${esc(x.id)}" aria-label="Delete this message">Delete</button>`;
+return `<div class="tmsg${ann ? " ann" : ""}${!ann && x.player === me ? " mine" : ""}">
+<div class="thead"><strong>${ann ? "Announcer" : esc(pname(x.player))}</strong><span>${esc(chatTime(x.at))}</span><span style="margin-left:auto">${tools}</span></div>
 <p class="tbody">${esc(x.text)}</p></div>`;
-}).join("") : `<p class="empty">Quiet in here. Somebody talk some trash.</p>`;
-return `<section class="section"><h2>Trash talk</h2><div class="talk">${body}</div>
-${!newWay() ? `<button class="btn ghost" data-action="go" data-to="log">Talk some trash</button>` : myPlayer() ? `<div class="card">
-<textarea id="talkpost" data-input="talkdraft" maxlength="${TALK_MAX}" aria-label="Trash talk" placeholder="Say it to their face.">${esc(state.talkDraft)}</textarea>
-<button class="btn small" data-action="talkpost" ${state.talkDraft.trim() ? "" : "disabled"}>Post it</button></div>` : `<p class="note">Sign in on the Play tab to talk trash.</p>`}</section>`;
+}).join("");
+return `${header()}${statusNote()}
+<section class="section"><h2>${esc(state.gname || "Group")} chat</h2>
+<div class="talk" id="chatlist">${list || `<p class="empty">${state.chatLoaded ? "Quiet in here. Somebody talk some trash." : "Loading…"}</p>`}</div></section>
+<section class="card chatbox">
+<textarea id="chatpost" data-input="chatdraft" maxlength="${TALK_MAX}" aria-label="Message" placeholder="Say it to their face.">${esc(state.chatDraft)}</textarea>
+<div class="inline" style="justify-content:space-between"><span class="tcount" id="chat-count">${state.chatDraft.length}/${TALK_MAX}</span>
+<button class="btn small" data-action="chatpost" ${state.chatDraft.trim() && !state.saving ? "" : "disabled"}>Send</button></div></section>
+${state.students ? '<p class="note">This group keeps it clean.</p>' : ""}`;
+}
+async function loadChat(){
+const g = state.group; if(!g || !myPlayer()) return;
+try{
+const r = await call("chatGet", g); if(r.group !== state.group) return;
+const was = JSON.stringify(state.chat), first = !state.chatLoaded || state.chatJump; state.chatJump = false; state.chat = r.chat; state.chatLoaded = true;
+if(state.view === "chat"){ const last = state.chat[state.chat.length - 1]; if(last) store("ww_seen_" + g, last.at); }
+if(was !== JSON.stringify(state.chat) || first || state.view !== "chat"){ const atEnd = window.innerHeight + window.scrollY >= document.body.scrollHeight - 80; render(); if(state.view === "chat" && (atEnd || first)) window.scrollTo(0, document.body.scrollHeight); }
+}catch(e){}
+}
+async function chatPost(){
+const text = state.chatDraft.trim().slice(0, TALK_MAX); if(!text || state.saving) return;
+state.saving = true; render();
+try{ const r = await call("chatPost", state.group, text); state.chatDraft = ""; if(r.group === state.group){ state.chat = r.chat; const last = r.chat[r.chat.length - 1]; if(last) store("ww_seen_" + r.group, last.at); } }
+catch(e){ writeFailed(e); }
+state.saving = false; render(); window.scrollTo(0, document.body.scrollHeight);
+}
+async function chatDelete(id){
+try{ const r = await call("chatDelete", state.group, id); state.gArm = null; if(r.group === state.group) state.chat = r.chat; toast("Deleted."); }
+catch(e){ writeFailed(e); }
+render();
 }
 function allowedDates(){
 if(newWay()) return []; // Dec 1 on: no more logging NYT scores, Play is the only way in
@@ -720,7 +762,7 @@ if(!active.some(g => g.id === state.group)) setGroup(active.length ? active[0].i
 }
 function setGroup(id){
 state.group = id; store("ww_group", id == null ? null : String(id));
-Object.assign(state, {players:{}, scores:[], adj:[], champs:{}, talk:[], trial:[], start:"", gname:"", role:"", invite:"", requests:[], periods:[], students:false, ready:false, error:null, gArm:null, renameDraft:""});
+Object.assign(state, {players:{}, scores:[], adj:[], champs:{}, talk:[], chat:[], chatLoaded:false, trial:[], start:"", gname:"", role:"", invite:"", requests:[], periods:[], students:false, ready:false, error:null, gArm:null, renameDraft:""});
 Object.keys(state.loaded).forEach(k => state.loaded[k] = false);
 if(id != null) refresh();
 }
@@ -1046,12 +1088,12 @@ ${del}`;
 function renderTabs(cur){
 // The Log tab is gone from Dec 1 (no more logging NYT scores). Play takes the green spot.
 const logOpen = allowedDates().length > 0;
-const tabs = logOpen ? [["board","Board"],["play","Play"],["log","Log"],["champions","Champs"],["players","Players"]] : [["board","Board"],["play","Play"],["champions","Champs"],["players","Players"]];
+const tabs = logOpen ? [["board","Board"],["play","Play"],["log","Log"],["champions","Champs"],["players","Players"]] : [["board","Board"],["play","Play"],["chat","Chat"],["champions","Champs"],["players","Players"]];
 const green = logOpen ? "log" : "play";
 document.getElementById("tabs").style.gridTemplateColumns = "repeat(" + tabs.length + ",1fr)";
 const active = cur === "profile" ? "players" : cur === "admin" ? "play" : cur;
 document.getElementById("tabs").innerHTML = tabs.map(([k,l]) =>
-`<button class="tab ${k === green ? "log" : ""}" data-action="go" data-to="${k}" ${k === active ? 'aria-current="page"' : ""}>${l}</button>`).join("");
+`<button class="tab ${k === green ? "log" : ""}" data-action="go" data-to="${k}" ${k === active ? 'aria-current="page"' : ""}>${l}${k === "chat" && chatUnread() ? '<span class="udot" aria-label="new messages"></span>' : ""}</button>`).join("");
 }
 function render(){
 const ae = document.activeElement;
@@ -1059,7 +1101,7 @@ const focusId = ae && ae.id ? ae.id : null;
 const sel = focusId && "selectionStart" in ae ? [ae.selectionStart, ae.selectionEnd] : null;
 const r = route();
 let html;
-const groupless = !state.group && ["board","champions","players","profile"].includes(r.view);
+const groupless = !state.group && ["board","champions","players","profile","chat"].includes(r.view);
 if(r.view === "play") html = viewPlay();
 else if(r.view === "admin") html = viewAdmin();
 else if(r.view === "create") html = viewCreate();
@@ -1067,6 +1109,7 @@ else if(r.view === "group") html = viewGroup();
 else if(groupless) html = noGroup();
 else if(r.view === "log") html = viewLog();
 else if(r.view === "champions") html = viewChampions();
+else if(r.view === "chat") html = viewChat();
 else if(r.view === "players") html = viewPlayers();
 else if(r.view === "profile") html = viewProfile(r.id);
 else html = viewBoard();
@@ -1233,11 +1276,6 @@ state.daily = null; if(state.game && state.game.mode === "daily") state.game = n
 if(window.google && google.accounts) google.accounts.id.disableAutoSelect();
 toast("Signed out."); render();
 }
-async function talkPost(){
-const text = state.talkDraft.trim().slice(0, TALK_MAX); if(!text) return;
-try{ apply(await call("talkPost", state.group, text)); state.talkDraft = ""; toast("Trash talk posted. No take-backs."); }catch(e){ writeFailed(e); }
-render();
-}
 async function loadAdmin(){
 try{ state.admin = await call("adminList"); }catch(e){ writeFailed(e); }
 render();
@@ -1278,7 +1316,8 @@ else if(a === "checkcode") checkCode();
 else if(a === "authback"){ state.auth = {email:state.auth.email, code:"", sent:false, busy:false}; render(); }
 else if(a === "setname") setName();
 else if(a === "signout") signOut();
-else if(a === "talkpost") talkPost();
+else if(a === "chatpost") chatPost();
+else if(a === "chatdel") chatDelete(b.dataset.id);
 else if(a === "approve") adminDo("adminApprove", b.dataset.id, (document.getElementById("ap-" + b.dataset.id) || {}).value || "");
 else if(a === "kickarm"){ state.kickArm = b.dataset.id; render(); }
 else if(a === "kick") adminDo("adminKick", b.dataset.id);
@@ -1313,7 +1352,7 @@ if(had !== !!el.value.trim()) render();
 else if(k === "authemail"){ state.auth.email = el.value; }
 else if(k === "authcode"){ const had = state.auth.code.length === 6; state.auth.code = el.value.replace(/\D/g,"").slice(0,6); if(had !== (state.auth.code.length === 6)) render(); }
 else if(k === "newname"){ const had = !!state.newName.trim(); state.newName = el.value; if(had !== !!el.value.trim()) render(); }
-else if(k === "talkdraft"){ const had = !!state.talkDraft.trim(); state.talkDraft = el.value; if(had !== !!el.value.trim()) render(); }
+else if(k === "chatdraft"){ const had = !!state.chatDraft.trim(); state.chatDraft = el.value; const c = document.getElementById("chat-count"); if(c) c.textContent = el.value.length + "/" + TALK_MAX; if(had !== !!el.value.trim()) render(); }
 else if(k === "gname"){ const had = state.gForm.name.trim().length >= 2; state.gForm.name = el.value; if(had !== (el.value.trim().length >= 2)) render(); }
 else if(k === "rename"){ const had = !!state.renameDraft.trim(); state.renameDraft = el.value; if(had !== !!el.value.trim()) render(); }
 else if(k === "addname"){ const had = !!state.addName.trim(); state.addName = el.value; if(had !== !!el.value.trim()) render(); }
@@ -1360,6 +1399,7 @@ refresh();
 restorePractice();
 loadMe();
 setInterval(() => { if(document.visibilityState === "visible") refresh(); }, 30000);
+setInterval(() => { if(document.visibilityState === "visible" && state.view === "chat") loadChat(); }, 5000);
 document.addEventListener("visibilitychange", () => { if(document.visibilityState === "visible") refresh(); });
 // The home-screen app can sit open for days: after 30 minutes away, reload so it runs the newest page.
 let hiddenAt = 0;

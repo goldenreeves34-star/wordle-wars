@@ -468,14 +468,6 @@ const SESSION_ACTIONS = {
 
   getData: (c, group) => getData(c, group),
 
-  async talkPost(c, group, text) {
-    const g = await needMember(c, group), a = c.account, date = today();
-    text = cleanTalk(text);
-    if (!text) throw new Oops("Type some trash talk first.");
-    await c.db.batch([talkStmt(c.db, g, a.player, date, text), log(c.db, "saveTalk", { group: g, player: a.player, date, text })]);
-    return getData(c, g);
-  },
-
   // ---------- Chat (Dec 3, 2026): one group chat per group, in the talk table. kind 'announcer' is the weekly recap. ----------
   async chatGet(c, group) {
     const g = await needMember(c, group);

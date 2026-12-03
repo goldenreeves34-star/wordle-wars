@@ -59,7 +59,7 @@ test("a member sees only their own group's board, players, champs and talk", asy
 });
 
 test("asking for another group's data is refused, not an empty list", async () => {
-  for (const fn of ["getData", "talkPost"]) {
+  for (const fn of ["getData", "chatGet", "chatPost", "chatDelete"]) {
     const r = await api("ann", fn, 2, "hi");
     assert.equal(r.status, 400, fn);
     assert.equal(r.body.error, "You're not in that group.");
@@ -92,13 +92,13 @@ test("one score counts in every group, but only from the day the player joined t
   assert.equal(fam.body.start, "2026-10-01");
 });
 
-test("talk posted in a group lands in that group only", async () => {
-  const r = await api("cat", "talkPost", 2, "hello station");
+test("chat posted in a group lands in that group only", async () => {
+  const r = await api("cat", "chatPost", 2, "hello station");
   assert.equal(r.status, 200);
-  assert.ok(r.body.talk.some(x => x.text === "hello station"));
+  assert.ok(r.body.chat.some(x => x.text === "hello station"));
   const fam = await api("cat", "getData", 1);
   assert.ok(!fam.body.talk.some(x => x.text === "hello station"));
-  assert.match(db.raw.prepare("SELECT detail FROM history WHERE action = 'saveTalk'").get().detail, /"group":2,"player":"cat"/);
+  assert.match(db.raw.prepare("SELECT detail FROM history WHERE action = 'chatPost'").get().detail, /"group":2,"player":"cat"/);
 });
 
 // ---------- Board counting (the page's standings(), run as-is from public/index.html) ----------
@@ -323,4 +323,29 @@ test("a new account can't take a name already on the board (no new duplicate pla
   try { await api(null, "authGoogle", "token"); } finally { globalThis.fetch = realFetch; }
   assert.equal(db.raw.prepare("SELECT player FROM accounts WHERE email = 'bob.other@x.com'").get().player, "");
   assert.equal(db.raw.prepare("SELECT count(*) AS n FROM players").get().n, n);
+});
+
+// ---------- Chat tab (prompt 3) ----------
+test("chat: oldest first, send, delete your own, admin deletes any, Announcer kept apart, B can't read A", async () => {
+  db.raw.exec(`INSERT INTO groups (id, name, created_by, created_at, invite) VALUES (70, 'Chat A', 'bob', '2026-11-02T12:00:00Z', 'aaaaaaaaaaaaaaaaaaaa0070'), (71, 'Chat B', 'ann', '2026-11-02T12:00:00Z', 'aaaaaaaaaaaaaaaaaaaa0071');
+    INSERT INTO memberships VALUES (70, 'bob', 'admin', 'active', '2026-11-02', 0), (70, 'cat', 'member', 'active', '2026-11-02', 0), (70, 'dan', 'member', 'active', '2026-11-02', 0), (71, 'ann', 'admin', 'active', '2026-11-02', 0);
+    INSERT INTO talk (id, player, date, puzzle, text, at, group_id, kind) VALUES ('old1', 'cat', '2026-11-03', 1, 'first', '2026-11-03T01:00:00Z', 70, 'player'), ('ann1', '', '2026-11-04', 1, 'Weekly recap', '2026-11-04T01:00:00Z', 70, 'announcer');`);
+  assert.equal((await api("ann", "chatGet", 70)).body.error, "You're not in that group.");
+  assert.deepEqual((await api("ann", "chatGet", 71)).body.chat, []);
+  const sent = await api("cat", "chatPost", 70, "  second <b>  ");
+  assert.deepEqual(sent.body.chat.map(x => [x.text, x.kind]), [["first", "player"], ["Weekly recap", "announcer"], ["second b", "player"]]);
+  assert.equal((await api("cat", "chatPost", 70, "   ")).status, 400);
+  assert.equal((await api("cat", "chatPost", 70, "x".repeat(900))).body.chat.pop().text.length, 500);
+  const id = sent.body.chat[2].id;
+  assert.equal((await api("dan", "chatDelete", 70, id)).body.error, "You can only delete your own messages.");
+  assert.equal((await api("cat", "chatDelete", 70, "ann1")).body.error, "You can only delete your own messages.");
+  assert.equal((await api("ann", "chatDelete", 71, id)).body.error, "That message is gone."); // another group's message
+  assert.ok(!(await api("cat", "chatDelete", 70, id)).body.chat.some(x => x.id === id));
+  const left = (await api("bob", "chatDelete", 70, "old1")).body.chat.map(x => x.id);
+  assert.ok(!left.includes("old1") && left.includes("ann1"));
+  assert.match(db.raw.prepare("SELECT detail FROM history WHERE action = 'chatDelete' ORDER BY id DESC").get().detail, /"by":"bob".*"text":"first"/);
+  // "Students in this group" keeps it clean.
+  await api("bob", "groupAdmin", 70, "students", "", true);
+  assert.equal((await api("cat", "chatPost", 70, "what the hell")).body.error, "This group keeps it clean. Try that another way.");
+  assert.equal((await api("cat", "chatPost", 70, "hello there")).status, 200);
 });
