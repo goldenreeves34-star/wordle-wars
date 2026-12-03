@@ -300,7 +300,7 @@ gForm:{name:"", kind:"month"}, gArm:null, renameDraft:"",
 loaded:{players:false, scores:false, adjustments:false, champions:false},
 stale:false, error:null,
 game:null,
-acct:null, auth:{email:"", code:"", sent:false, busy:false}, newName:"", daily:null, trial:[], admin:null, kickArm:null, chat:[], chatLoaded:false, chatDraft:"",
+acct:null, auth:{email:"", code:"", sent:false, busy:false}, newName:"", daily:null, trial:[], admin:null, kickArm:null, ann:{subject:"", message:"", arm:false, busy:false}, chat:[], chatLoaded:false, chatDraft:"",
 me: recall("ww_me"),
 form:{date:null, guesses:null, talk:""},
 addName:"", emailDraft:{}, champForm:{month:"", player:"", total:""},
@@ -747,7 +747,27 @@ const waiting = d.accounts.filter(x => x.status !== "approved" || !x.player), ok
 return `${header()}<button class="back" data-action="go" data-to="play">‹ Play</button>
 <section class="section"><h2>Waiting for you</h2><div class="talk">${waiting.map(row).join("") || '<p class="empty">Nobody waiting.</p>'}</div></section>
 <section class="section"><h2>Approved</h2><div class="talk">${ok.map(row).join("") || '<p class="empty">Nobody yet.</p>'}</div></section>
-<p class="note">A kick wipes that player's scores, games and trash talk, and that email can't sign in again.</p>`;
+<p class="note">A kick wipes that player's scores, games and trash talk, and that email can't sign in again.</p>
+${announceCard(d.mailCount)}`;
+}
+// Golden's announcement email: a test to his own address, or one email per player address on file (the server only says how many).
+function announceCard(n){
+const f = state.ann, ready = f.subject.trim() && f.message.trim() && !f.busy;
+return `<section class="card"><h2>Send announcement</h2>
+<div class="field"><label for="ann-subject">Subject</label><input id="ann-subject" type="text" maxlength="150" autocomplete="off" data-input="annsubject" value="${esc(f.subject)}"></div>
+<div class="field"><label for="ann-message">Message</label><textarea id="ann-message" data-input="annmessage" maxlength="10000" rows="8">${esc(f.message)}</textarea>
+<p class="note">A blank line starts a new paragraph. Start a line with "- " for a bullet.</p></div>
+<button class="btn ghost" data-action="annsend" data-test="1" ${ready ? "" : "disabled"}>Send a test to me</button>
+${f.arm ? `<button class="btn" style="background:var(--miss)" data-action="annsend" ${ready ? "" : "disabled"}>Tap again: send to ${n} ${n === 1 ? "person" : "people"}</button>`
+: `<button class="btn" data-action="annarm" ${ready ? "" : "disabled"}>Send to everyone</button>`}
+<p class="note">From noreply@reevesrestorations.com. Each person gets their own email, so nobody sees anyone else's address.</p>
+</section>`;
+}
+async function announce(test){
+const f = state.ann; f.busy = true; render();
+try{ const r = await call("announce", f.subject, f.message, test); toast(test ? "Test sent to you." : "Sent to " + r.sent + (r.sent === 1 ? " person." : " people.")); if(!test){ f.subject = ""; f.message = ""; } }
+catch(e){ writeFailed(e); }
+f.busy = false; f.arm = false; render();
 }
 async function loadMe(){
 try{ state.acct = await call("me"); }catch(e){ state.acct = {signedIn:false}; }
@@ -1375,6 +1395,8 @@ else if(a === "chatpush") chatPushTap(Number(b.dataset.g), !!b.dataset.on);
 else if(a === "approve") adminDo("adminApprove", b.dataset.id, (document.getElementById("ap-" + b.dataset.id) || {}).value || "");
 else if(a === "kickarm"){ state.kickArm = b.dataset.id; render(); }
 else if(a === "kick") adminDo("adminKick", b.dataset.id);
+else if(a === "annarm"){ state.ann.arm = true; render(); }
+else if(a === "annsend") announce(!!b.dataset.test);
 else if(a === "playmenu"){ state.game = null; store("ww_practice", null); render(); }
 else if(a === "key") pressKey(b.dataset.k);
 else if(a === "lock") toggleLock(Number(b.dataset.j));
@@ -1412,6 +1434,7 @@ else if(k === "rename"){ const had = !!state.renameDraft.trim(); state.renameDra
 else if(k === "addname"){ const had = !!state.addName.trim(); state.addName = el.value; if(had !== !!el.value.trim()) render(); }
 else if(k === "email"){ state.emailDraft[el.dataset.id] = el.value; }
 else if(k === "ctotal"){ state.champForm.total = el.value; }
+else if(k === "annsubject" || k === "annmessage"){ const had = !!(state.ann.subject.trim() && state.ann.message.trim()), armed = state.ann.arm; state.ann[k.slice(3)] = el.value; state.ann.arm = false; if(armed || had !== !!(state.ann.subject.trim() && state.ann.message.trim())) render(); }
 });
 document.addEventListener("change", e => {
 const el = e.target, k = el.dataset && el.dataset.input; if(!k) return;

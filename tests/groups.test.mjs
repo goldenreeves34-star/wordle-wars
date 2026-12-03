@@ -401,3 +401,47 @@ test("myGroups counts unread chat messages per group since what this phone has s
   assert.equal(await un({ 91: "2026-12-03T01:00:00Z" }), 0);
   assert.equal((await api("cat", "myGroups")).body.groups.find(g => g.id === 91).unread, undefined); // no seen sent: no count
 });
+
+// ---------- Announcement email (Golden only) ----------
+{
+  const token = createHash("sha256").update("gold").digest("hex");
+  cookie.gold = "ww_s=" + token;
+  db.raw.prepare("INSERT INTO accounts (id, email, name, player, status, created) VALUES ('gold', 'goldenreeves34@gmail.com', 'Golden', '', 'approved', 'x')").run();
+  db.raw.prepare("INSERT INTO sessions (token, account, expires) VALUES (?, 'gold', '2999-01-01')").run(createHash("sha256").update(token).digest("hex"));
+}
+async function withMail(fn) {
+  const realFetch = globalThis.fetch, sent = [];
+  env.RESEND_API_KEY = "test";
+  globalThis.fetch = async (url, o) => { sent.push({ url, body: JSON.parse(o.body) }); return new Response("{}"); };
+  try { return { r: await fn(), sent }; } finally { globalThis.fetch = realFetch; delete env.RESEND_API_KEY; }
+}
+
+test("only Golden can send an announcement or see the count", async () => {
+  const { r, sent } = await withMail(async () => [await api("ann", "announce", "Hi", "Hello", false), await api(null, "announce", "Hi", "Hello", true), await api("ann", "adminList")]);
+  for (const x of r) { assert.equal(x.status, 400); assert.equal(x.body.error, "Only Golden can do that."); }
+  assert.equal(sent.length, 0);
+});
+
+test("an announcement goes once to each address on file, one email each, and only the count comes back", async () => {
+  db.raw.exec(`INSERT INTO players (id, name, email) VALUES ('yan', 'Yan', 'yan@x.com'), ('zed', 'Zed', ''), ('two', 'Two', ' ANN@x.com ');
+    UPDATE players SET email = 'dan.reminder@x.com' WHERE id = 'dan';`);
+  const { r, sent } = await withMail(() => api("gold", "announce", "Big news", "Hello all\n\n- one\n- two", false));
+  assert.equal(r.status, 200);
+  assert.equal(JSON.stringify(r.body).includes("@"), false);
+  const to = sent.flatMap(s => s.body.map(e => { assert.equal(e.to.length, 1); return e.to[0]; }));
+  assert.ok(sent.every(s => s.url.endsWith("/emails/batch")));
+  assert.equal(to.length, new Set(to).size); // no repeats
+  assert.equal(to.filter(e => e === "ann@x.com").length, 1);
+  assert.ok(to.includes("yan@x.com") && to.includes("dan@x.com") && !to.includes("dan.reminder@x.com")); // account email first, else reminder email
+  assert.equal(r.body.sent, to.length);
+  assert.equal((await api("gold", "adminList")).body.mailCount, to.length);
+  assert.equal(sent[0].body[0].html, "<p>Hello all</p>\n<ul><li>one</li><li>two</li></ul>");
+  const h = db.raw.prepare("SELECT detail FROM history WHERE action = 'announce' ORDER BY rowid DESC LIMIT 1").get();
+  assert.deepEqual(JSON.parse(h.detail), { by: "goldenreeves34@gmail.com", subject: "Big news", count: to.length, test: false });
+});
+
+test("a test announcement goes only to Golden", async () => {
+  const { r, sent } = await withMail(() => api("gold", "announce", "Test", "Just me", true));
+  assert.deepEqual(r.body, { sent: 1 });
+  assert.deepEqual(sent.flatMap(s => s.body.map(e => e.to)), [["goldenreeves34@gmail.com"]]);
+});

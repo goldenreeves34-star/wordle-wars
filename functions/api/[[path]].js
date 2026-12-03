@@ -1,7 +1,7 @@
 // Wordle Wars API: the page's calls, backed by the D1 database "wordle-wars" (binding DB).
 // POST /api/<fn> with {args:[...]}: saveScore, saveTalk, removeScore, addPlayer, practiceGet, practiceGuess, pushNote,
 // and (these also see the signed-in account) me, authEmail, authCode, authGoogle, logout, setName, setReminder, practiceStart, dailyGet, dailyGuess,
-// getData, chatGet, chatPost, chatDelete, chatPushSet, adminList, adminApprove, adminKick, pushOn, pushOff, pushTest.
+// getData, chatGet, chatPost, chatDelete, chatPushSet, adminList, adminApprove, adminKick, announce, pushOn, pushOff, pushTest.
 // Groups (Dec 3, 2026): getData and the chat calls take a group id first and refuse anyone who isn't an active member of it.
 // myGroups (with the join requests for every group the player admins), createGroup, joinGroup (invite code), leaveGroup,
 // and groupAdmin (the group admin's tools: approve, decline, remove, makeAdmin, rename, newCode, recap, roast, period, delete).
@@ -360,12 +360,8 @@ const SESSION_ACTIONS = {
     if (r.recent) throw new Oops("A code is on its way. Give it a minute before asking again.");
     if (r.ipn >= 10) throw new Oops("Too many codes from here. Try again in an hour.");
     const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1e6).padStart(6, "0");
-    const sent = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: { authorization: "Bearer " + env.RESEND_API_KEY, "content-type": "application/json" },
-      body: JSON.stringify({ from: FROM, to: [email], subject: code + " is your Wordle Wars code",
-        text: "Your Wordle Wars sign-in code is " + code + ". It works for 10 minutes.\n\nIf you didn't ask for this, you can ignore this email." }),
-    });
+    const sent = await resend(env, "emails", { from: FROM, to: [email], subject: code + " is your Wordle Wars code",
+      text: "Your Wordle Wars sign-in code is " + code + ". It works for 10 minutes.\n\nIf you didn't ask for this, you can ignore this email." });
     if (!sent.ok) { console.error("resend", sent.status, await sent.text()); throw new Oops("Couldn't send the email. Try again in a minute."); }
     await db.batch([
       db.prepare("DELETE FROM codes WHERE at < ?").bind(new Date(now - 864e5).toISOString()),
@@ -633,7 +629,28 @@ const SESSION_ACTIONS = {
       c.db.prepare("SELECT id, email, name, player, status, created FROM accounts WHERE status <> 'kicked' ORDER BY status = 'approved', created"),
       c.db.prepare("SELECT id, name FROM players ORDER BY ord, name"),
     ]);
-    return { accounts: a.results, players: p.results };
+    return { accounts: a.results, players: p.results, mailCount: (await mailList(c.db)).length };
+  },
+
+  // Announcement email from the no-reply address: test = only to Golden; otherwise one email per player address on file.
+  // Only the count goes back to the page, never an address.
+  async announce(c, subject, message, test) {
+    needAdmin(c);
+    const { db, env } = c;
+    subject = String(subject || "").replace(/[\r\n]+/g, " ").trim().slice(0, 150);
+    message = String(message || "").replace(/\r/g, "").trim().slice(0, 10000);
+    if (!subject || !message) throw new Oops("Fill in the subject and the message.");
+    if (!env.RESEND_API_KEY) throw new Oops("Email isn't set up on the server yet.");
+    const to = test ? [ADMIN] : await mailList(db), html = mailHtml(message);
+    let sent = 0;
+    for (let i = 0; i < to.length; i += 100) { // Resend's batch call: up to 100 separate emails per call
+      const r = await resend(env, "emails/batch", to.slice(i, i + 100).map(e => ({ from: FROM, to: [e], subject, text: message, html })));
+      if (!r.ok) { console.error("resend", r.status, await r.text()); break; }
+      sent += Math.min(100, to.length - i);
+    }
+    await log(db, "announce", { by: c.account.player || c.account.email, subject, count: sent, test: !!test }).run();
+    if (sent < to.length) throw new Oops(sent ? "Only " + sent + " of " + to.length + " went out. Check Resend before trying again." : "Couldn't send the email. Try again in a minute.");
+    return { sent };
   },
 
   // Approve an account: link it to an existing player (their history carries over) or, with no player id, make a new player.
@@ -676,6 +693,38 @@ const SESSION_ACTIONS = {
     return SESSION_ACTIONS.adminList(c);
   },
 };
+
+// ---------- email ----------
+function resend(env, path, body) {
+  return fetch("https://api.resend.com/" + path, {
+    method: "POST",
+    headers: { authorization: "Bearer " + env.RESEND_API_KEY, "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+// Every player's address on file (their sign-in account's email, else their reminder email), lowercased, no repeats.
+async function mailList(db) {
+  const rows = (await db.prepare("SELECT COALESCE((SELECT a.email FROM accounts a WHERE a.player = p.id AND a.status = 'approved' ORDER BY a.created LIMIT 1), p.email, '') AS email FROM players p").all()).results;
+  return [...new Set(rows.map(r => cleanEmail(r.email)).filter(e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)))];
+}
+// Plain text to simple HTML: blank lines split paragraphs, lines starting with "- " become bullets.
+function mailHtml(text) {
+  const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return text.split(/\n\s*\n/).map(block => {
+    let out = "", p = [], li = [];
+    const flush = () => {
+      if (p.length) out += "<p>" + p.join("<br>") + "</p>";
+      if (li.length) out += "<ul>" + li.map(x => "<li>" + x + "</li>").join("") + "</ul>";
+      p = []; li = [];
+    };
+    for (const line of block.split("\n")) {
+      if (line.startsWith("- ")) { if (p.length) flush(); li.push(esc(line.slice(2))); }
+      else { if (li.length) flush(); p.push(esc(line)); }
+    }
+    flush();
+    return out;
+  }).join("\n");
+}
 
 // ---------- push ----------
 // Classic Web Push with no payload (never Declarative Web Push: iPhone then skips the service worker). The service worker
