@@ -445,3 +445,34 @@ test("a test announcement goes only to Golden", async () => {
   assert.deepEqual(r.body, { sent: 1 });
   assert.deepEqual(sent.flatMap(s => s.body.map(e => e.to)), [["goldenreeves34@gmail.com"]]);
 });
+
+// ---------- Missed days (Dec 6, 2026): play a past day late ----------
+const day2 = "2026-12-02";
+test("a missed day since Dec 1 can be played late; today, the future and before Dec 1 can't", async () => {
+  const before = await api("dan", "dailyGet");
+  assert.equal(before.status, 200);
+  assert.ok(before.body.missed.includes(day2) && !before.body.missed.includes(t) && before.body.missed.every(d => d >= "2026-12-01" && d < t));
+  for (const bad of [t, "2999-01-01", "2026-11-30", "junk"]) assert.equal((await api("dan", "dailyGet", bad)).status, 400, bad);
+  let r;
+  for (const w of ["crane", "pious", "blimp", "dough", "fizzy", "slate"]) { r = await api("dan", "dailyGuess", w, day2); assert.equal(r.status, 200); if (r.body.status !== "playing") break; }
+  assert.notEqual(r.body.status, "playing");
+  assert.equal((await api("dan", "dailyGuess", "crane", day2)).body.error, "You already finished that day's Wordle.");
+  assert.ok(!(await api("dan", "dailyGet")).body.missed.includes(day2));
+  assert.equal(db.raw.prepare("SELECT count(*) AS n FROM daily WHERE player = 'dan' AND date = ?").get(t).n, 0); // today's game untouched
+  db.raw.exec("INSERT INTO memberships (group_id, player_id, role, status, joined, founding) VALUES (1, 'dan', 'member', 'active', '2026-12-01', 1)");
+  const s = (await api("dan", "getData", 1)).body.scores.find(x => x.player === "dan" && x.date === day2);
+  assert.equal(s.late, t);
+  assert.equal((await api("ann", "getData", 1)).body.scores.find(x => x.id === "1_ann").late, undefined); // old rows aren't late
+});
+
+test("a late day counts only if played by the end of its champ period; after that it stays an X", () => {
+  // Dan missed Sat Dec 5. Weekly group (Mon Nov 30 to Sun Dec 6) and monthly group.
+  const late = on => [sc("dan", "2026-12-04", 3), { ...sc("dan", "2026-12-05", 2), late: on }];
+  const week = { start: "2026-11-30", periods: [{ from: "2026-11-30", kind: "week" }], players: [{ id: "dan", since: "" }] };
+  const wk = { kind: "week", id: "2026-11-30", start: "2026-11-30", end: "2026-12-06" };
+  const total = (data, today, per) => page(data, today).standings(per)[0].total;
+  assert.equal(total({ ...week, scores: late("2026-12-06") }, "2026-12-08", wk), 5 * 7 + 3 + 2); // played Sunday: counts
+  assert.equal(total({ ...week, scores: late("2026-12-07") }, "2026-12-08", wk), 6 * 7 + 3); // played Monday: for fun, still an X
+  const mon = { start: "2026-11-01", players: [{ id: "dan", since: "" }], scores: late("2026-12-07") };
+  assert.equal(board(mon, "2026-12-08", "2026-12")["dan"], 5 * 7 + 3 + 2); // same month: counts
+});

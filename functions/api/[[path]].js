@@ -26,6 +26,13 @@ class Oops extends Error {}
 function today() {
   return new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 }
+const dayOf = iso => new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(iso));
+// Missed days (Dec 6, 2026): a player can go back and play any missed day from CUTOVER through yesterday.
+function pastDate(date) {
+  date = String(date || "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < CUTOVER || date >= today()) throw new Oops("You can only go back to a missed day since Dec 1.");
+  return date;
+}
 function addDays(s, n) {
   const p = s.split("-").map(Number);
   return new Date(Date.UTC(p[0], p[1] - 1, p[2]) + n * 864e5).toISOString().slice(0, 10);
@@ -211,7 +218,10 @@ async function getData(c, group) {
     requests: role === "admin" ? rq.results : [],
     start,
     players: p.results.map(x => ({ id: x.id, name: x.name, order: Number(x.ord) || 99, remind: !!x.remind, joined: x.since, since: x.founding ? "" : x.since, role: x.role })),
-    scores: s.results.map(x => ({ id: x.id, player: x.player, puzzle: x.puzzle, date: x.date, month: x.month, guesses: x.guesses })),
+    // late: the day (Central) a missed day was played, when after the day itself. The page counts it only if it was played
+    // by the end of that group's champ period; after that it's just for fun and the day stays a 7.
+    scores: s.results.map(x => ({ id: x.id, player: x.player, puzzle: x.puzzle, date: x.date, month: x.month, guesses: x.guesses,
+      ...(x.date >= CUTOVER && x.at && dayOf(x.at) > x.date ? { late: dayOf(x.at) } : {}) })),
     adj: a.results.map(x => ({ player: x.player, month: x.month, total: Number(x.total) || 0, through: x.through })),
     champs: ch.results.map(x => ({ id: x.month, players: String(x.players).split(",").map(v => v.trim().toLowerCase()).filter(String), total: x.total == null ? null : Number(x.total) })),
     talk: t.results.map(x => ({ id: x.id, player: x.player, kind: x.kind, date: x.date, puzzle: x.puzzle, text: x.text, at: x.at })),
@@ -430,14 +440,23 @@ const SESSION_ACTIONS = {
   },
 
   // Today's Wordle: one game per player per day. The answer stays here; the page gets colors, and the word only once the game ends.
-  async dailyGet(c) {
-    const a = needPlayer(c), date = today();
+  // With a date: a missed day (pastDate). Without one: today's game plus missed, the days since the player joined
+  // (from CUTOVER, at most 60 back) they haven't finished.
+  async dailyGet(c, day) {
+    const a = needPlayer(c), date = day ? pastDate(day) : today();
     const g = await c.db.prepare("SELECT guesses FROM daily WHERE id = ?").bind(date + "_" + a.player).first();
-    return { date, ...gameView(await wordFor(c.env, date), g && g.guesses ? g.guesses.split(",") : []) };
+    const out = { date, ...gameView(await wordFor(c.env, date), g && g.guesses ? g.guesses.split(",") : []) };
+    if (day) return out;
+    const p = await c.db.prepare("SELECT joined FROM players WHERE id = ?").bind(a.player).first();
+    const from = [CUTOVER, addDays(date, -60), p && /^\d{4}-\d{2}-\d{2}$/.test(p.joined) ? p.joined : ""].sort().pop();
+    const done = new Set((await c.db.prepare("SELECT date FROM daily WHERE player = ? AND date >= ? AND score IS NOT NULL").bind(a.player, from).all()).results.map(r => r.date));
+    out.missed = [];
+    for (let d = addDays(date, -1); d >= from; d = addDays(d, -1)) if (!done.has(d)) out.missed.push(d);
+    return out;
   },
 
-  async dailyGuess(c, guess) {
-    const { db, env } = c, a = needPlayer(c), date = today(), id = date + "_" + a.player;
+  async dailyGuess(c, guess, day) {
+    const { db, env } = c, a = needPlayer(c), date = day ? pastDate(day) : today(), id = date + "_" + a.player;
     guess = String(guess || "").toLowerCase();
     if (!/^[a-z]{5}$/.test(guess)) throw new Oops("Five letters, please.");
     if (!ALLOWED.has(guess)) throw new Oops("Not in the word list.");
@@ -445,7 +464,7 @@ const SESSION_ACTIONS = {
       .bind(id, a.player, a.id, date, new Date().toISOString()).run();
     const g = await db.prepare("SELECT guesses FROM daily WHERE id = ?").bind(id).first();
     const answer = await wordFor(env, date), before = g.guesses ? g.guesses.split(",") : [];
-    if (before.length >= 6 || before.includes(answer)) throw new Oops("You already finished today's Wordle.");
+    if (before.length >= 6 || before.includes(answer)) throw new Oops(day ? "You already finished that day's Wordle." : "You already finished today's Wordle.");
     const rows = before.concat(guess), v = gameView(answer, rows);
     const score = v.status === "won" ? rows.length : v.status === "lost" ? 7 : null;
     // Only counts if nobody else wrote in between: stops sending many guesses at once to see extra colors.
@@ -453,7 +472,7 @@ const SESSION_ACTIONS = {
       .bind(rows.join(","), score, new Date().toISOString(), id, g.guesses).run();
     if (!r.meta.changes) throw new Oops("One guess at a time. Try again.");
     if (score != null) {
-      const steps = [log(db, "dailyDone", { player: a.player, date, score })];
+      const steps = [log(db, "dailyDone", { player: a.player, date, score, ...(day ? { late: today() } : {}) })];
       if (date >= CUTOVER) steps.push(db.prepare("INSERT INTO scores (id, player, puzzle, date, month, guesses, at) VALUES (?, ?, ?, ?, ?, ?, ?) " +
         "ON CONFLICT(id) DO UPDATE SET guesses = excluded.guesses, at = excluded.at")
         .bind(puzzleOf(date) + "_" + a.player, a.player, puzzleOf(date), date, date.slice(0, 7), score, new Date().toISOString()));

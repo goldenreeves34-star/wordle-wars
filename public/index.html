@@ -354,7 +354,8 @@ const rows = [];
 for(const p of playerList()){
 const adj = per.kind === "month" ? state.adj.find(a => a.player === p.id && a.month === per.id) : null;
 const byDate = {};
-for(const s of state.scores){ if(s.player === p.id && s.date >= per.start && s.date <= per.end) byDate[s.date] = Number(s.guesses); }
+// A missed day played late (s.late) counts only if played by the period's last day; after that it's for fun and stays a 7.
+for(const s of state.scores){ if(s.player === p.id && s.date >= per.start && s.date <= per.end && !(s.late && s.late > per.end)) byDate[s.date] = Number(s.guesses); }
 if(!adj && !Object.keys(byDate).length) continue;
 let total = adj ? (Number(adj.total) || 0) : 0, logged = 0, missed = 0;
 const cells = [];
@@ -685,11 +686,30 @@ const key = (k, label, extra) => `<button class="k ${extra || ""} ${ks[k] || ""}
 const kb = KEYROWS.map((row,i) => `<div class="kr">${i === 2 ? key("enter","Enter","wide") : ""}${[...row].map(c => key(c,c)).join("")}${i === 2 ? key("back","⌫","wide bk") : ""}</div>`).join("");
 const done = g.status !== "playing";
 const msg = g.status === "won" ? `Got it in ${g.rows.length}.` : g.status === "lost" ? `The word was ${esc(String(g.answer).toUpperCase())}.` : "";
-return `<section class="section"><div class="inline" style="justify-content:space-between"><h2>${g.mode === "daily" ? "Today's Wordle" : "Practice Wordle"}</h2><button class="linkish" data-action="playmenu">‹ Menu</button></div></section>
+const title = g.mode === "daily" ? (g.date ? "Wordle for " + dayLabel(g.date) : "Today's Wordle") : "Practice Wordle";
+const after = g.date ? `<p class="note" style="text-align:center">${forFun(g.date) ? "Just for fun in this group: that champ period is over, so the day stays an X here." : "It counts on this group's board."}</p><button class="btn" data-action="playmenu">Back to Play</button>`
+: g.mode === "daily" ? `<p class="note" style="text-align:center">${newWay() ? "Your score is on the board." : "Logged on the test-run board."} Back tomorrow for a new one.</p><button class="btn" data-action="go" data-to="board">See the board</button><button class="btn ghost" data-action="practice">Practice Wordle</button>` : `<button class="btn" data-action="practice">Play another</button>`;
+return `<section class="section"><div class="inline" style="justify-content:space-between"><h2>${esc(title)}</h2><button class="linkish" data-action="playmenu">‹ Menu</button></div></section>
 <div class="gboard" aria-live="polite">${grid}</div>
-${done ? `<p class="result">${msg}</p>${g.mode === "daily" ? `<p class="note" style="text-align:center">${newWay() ? "Your score is on the board." : "Logged on the test-run board."} Back tomorrow for a new one.</p><button class="btn" data-action="go" data-to="board">See the board</button><button class="btn ghost" data-action="practice">Practice Wordle</button>` : `<button class="btn" data-action="practice">Play another</button>`}` : ""}
+${done ? `<p class="result">${msg}</p>${after}` : ""}
 ${done ? "" : `<p class="note" style="text-align:center; margin:0">Tap a letter to lock it in its spot. Locked letters stay put while you type the rest.</p>`}
 <div class="kb">${kb}</div>`;
+}
+// A missed day played now: for fun only if this group's champ period holding it has already ended.
+function forFun(d){ return periodAt(d).end < todayStr(); }
+function missedCard(){
+const m = state.daily && state.daily.missed;
+if(!m || !m.length) return "";
+return `<section class="card"><h2>Missed days</h2>
+<p class="note">Go back and play a day you missed. It counts in each of your groups whose champ period for that day hasn't ended yet. Once a period is over, it's just for fun there and the day stays an X.</p>
+${m.map(d => `<button class="btn ghost" data-action="past" data-d="${esc(d)}">${esc(dayLabel(d))}${forFun(d) ? " · just for fun here" : ""}</button>`).join("")}</section>`;
+}
+async function startPast(date){
+try{
+const r = await call("dailyGet", date);
+state.game = {mode:"daily", date, rows:r.rows, t:["","","","",""], lk:["","","","",""], status:r.status, answer:r.answer || null, busy:false, anim:null, shake:false};
+}catch(e){ writeFailed(e); }
+render();
 }
 function playMenu(){
 const a = state.acct;
@@ -720,6 +740,7 @@ if(!newWay()) daily += `<p class="note">Test run through Nov 30. It doesn't coun
 const invited = recall("ww_join") && !myPlayer() ? `<section class="card"><h2>You're invited</h2><p class="note">Sign in below${a && a.signedIn ? " and pick your name" : ""}, and you'll ask to join the group. Its admin lets you in.</p></section>` : "";
 return `<section class="section"><h2>Play</h2></section>${invited}
 <section class="card"><h2>Today's Wordle</h2>${daily}</section>
+${myPlayer() ? missedCard() : ""}
 <section class="card">
 <button class="btn" data-action="practice">Practice Wordle</button>
 <p class="note">Practice is unlimited and never counts toward the board. Play as many as you like.</p>
@@ -888,12 +909,15 @@ const g = state.game, w = g ? guessOf(g) : "";
 if(!g || g.busy || g.anim != null || g.status !== "playing" || w.length !== 5) return;
 g.busy = true;
 try{
-const r = g.mode === "daily" ? await call("dailyGuess", w) : await call("practiceGuess", g.id, w);
+const r = g.mode === "daily" ? await call("dailyGuess", w, g.date || null) : await call("practiceGuess", g.id, w);
 g.rows.push({w, m:r.marks}); g.t = ["","","","",""]; if(r.status !== "playing") g.lk = ["","","","",""]; g.status = r.status; if(r.answer) g.answer = r.answer;
 g.anim = g.rows.length - 1;
 setTimeout(() => { g.anim = null; if(state.game === g) render(); }, 1600);
-if(g.mode === "daily" && r.status !== "playing") setTimeout(() => { if(state.game === g && state.view === "play") go("board"); }, 3200);
-if(g.mode === "daily"){ state.daily = {rows:g.rows, status:g.status, answer:g.answer}; if(r.status !== "playing") refresh(); }
+if(g.date){ if(r.status !== "playing"){ refresh(); loadDaily().then(render); } } // a missed day: update the board and the Missed days list
+else if(g.mode === "daily"){
+if(r.status !== "playing") setTimeout(() => { if(state.game === g && state.view === "play") go("board"); }, 3200);
+state.daily = {rows:g.rows, status:g.status, answer:g.answer, missed:state.daily && state.daily.missed}; if(r.status !== "playing") refresh();
+}
 else if(r.status !== "playing") store("ww_practice", null);
 }catch(e){
 writeFailed(e); g.shake = true;
@@ -1384,6 +1408,7 @@ else if(a === "me"){ state.me = b.dataset.id; store("ww_me", state.me); if(b.dat
 else if(a === "guess"){ state.form.guesses = Number(b.dataset.v); render(); }
 else if(a === "practice") startPractice();
 else if(a === "daily") startDaily();
+else if(a === "past") startPast(b.dataset.d);
 else if(a === "sendcode") sendCode();
 else if(a === "checkcode") checkCode();
 else if(a === "authback"){ state.auth = {email:state.auth.email, code:"", sent:false, busy:false}; render(); }
