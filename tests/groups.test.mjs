@@ -107,7 +107,7 @@ const dates = html.slice(html.indexOf("function toUTC(s)"), html.indexOf("functi
 const src = dates + html.slice(html.indexOf("function playerList(){"), html.indexOf("function titlesFor("));
 // The page's own counting, with a made-up today: standings, periods and champions.
 function page(data, today) {
-  const state = { players: Object.fromEntries(data.players.map(p => [p.id, p])), scores: data.scores, adj: data.adj || [], champs: data.champs || {}, start: data.start || "", periods: data.periods || [] };
+  const state = { players: Object.fromEntries(data.players.map(p => [p.id, p])), scores: data.scores, adj: data.adj || [], champs: data.champs || {}, start: data.start || "", periods: data.periods || [], resets: data.resets || [] };
   return new Function("state", "todayStr", "DAY", "EPOCH", src + "; return {standings, periodAt, periodBounds, periodsDone, championsList};")(state, () => today, 864e5, 0);
 }
 function board(data, today, m) {
@@ -475,4 +475,25 @@ test("a late day counts only if played by the end of its champ period; after tha
   assert.equal(total({ ...week, scores: late("2026-12-07") }, "2026-12-08", wk), 6 * 7 + 3); // played Monday: for fun, still an X
   const mon = { start: "2026-11-01", players: [{ id: "dan", since: "" }], scores: late("2026-12-07") };
   assert.equal(board(mon, "2026-12-08", "2026-12")["dan"], 5 * 7 + 3 + 2); // same month: counts
+});
+
+test("reset everyone to 0: admin only, and the period counts from the reset day", async () => {
+  const before = (await api("bob", "getData", 2)).body.resets;
+  assert.deepEqual((await api("cat", "groupAdmin", 2, "reset")).body.error, "Only this group's admin can do that.");
+  const r = await api("bob", "groupAdmin", 2, "reset");
+  assert.deepEqual(r.body.resets, [...before.filter(d => d < t), t]);
+  assert.deepEqual((await api("bob", "groupAdmin", 2, "reset")).body.resets, r.body.resets); // twice in a day is one reset
+  // Page: monthly group, Golden played Dec 1 to 5, reset Dec 6 when the station guys joined; today Dec 8.
+  const scores = ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07"].map(d => sc("gold", d, 3))
+    .concat([sc("joe", "2026-12-06", 4), sc("joe", "2026-12-07", 4)]);
+  const data = { start: "2026-11-02", resets: ["2026-12-06"], players: [{ id: "gold", since: "" }, { id: "joe", since: "2026-12-06" }, { id: "sam", since: "2026-12-07" }],
+    scores: scores.concat([sc("sam", "2026-12-07", 2)]), adj: [{ player: "gold", month: "2026-12", total: 50, through: "2026-12-02" }] };
+  const p = page(data, "2026-12-08");
+  assert.equal(p.periodAt("2026-12-08").start, "2026-12-06");
+  assert.deepEqual(board(data, "2026-12-08", p.periodAt("2026-12-08")), { gold: 6, joe: 8, sam: 6 + 2 });
+  // November and January are untouched; December's crown counts Dec 6 on.
+  assert.equal(p.periodAt("2026-11-20").start, "2026-11-02");
+  const jan = page(data, "2027-01-02");
+  assert.deepEqual(jan.championsList().map(c => [c.month, c.ids, c.total]).find(c => c[0] === "2026-12").slice(1), [["gold"], 6 + 24 * 7]);
+  assert.equal(jan.periodAt("2027-01-02").start, "2027-01-01");
 });

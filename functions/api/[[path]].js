@@ -4,7 +4,7 @@
 // getData, chatGet, chatPost, chatDelete, chatPushSet, adminList, adminApprove, adminKick, announce, pushOn, pushOff, pushTest.
 // Groups (Dec 3, 2026): getData and the chat calls take a group id first and refuse anyone who isn't an active member of it.
 // myGroups (with the join requests for every group the player admins), createGroup, joinGroup (invite code), leaveGroup,
-// and groupAdmin (the group admin's tools: approve, decline, remove, makeAdmin, rename, newCode, recap, roast, period, delete).
+// and groupAdmin (the group admin's tools: approve, decline, remove, makeAdmin, rename, newCode, recap, roast, period, reset, delete).
 // Same rules and answer shapes as the old Apps Script, so the page only swapped its call() helper.
 // Key-protected (header x-key = secret WW_KEY): GET /api/remind (who gets tonight's 8 PM email, on unless they opted out; goes to the reminder email or else the sign-in email; the Apps Script sends it),
 // POST /api/push/send (8 PM push to phones whose player hasn't logged or played today; the Apps Script triggers it),
@@ -214,6 +214,7 @@ async function getData(c, group) {
   return {
     group: g, name: row.name, role, invite: row.invite,
     periods: set.periods && set.periods.length ? set.periods : [{ from: start, kind: "month" }],
+    resets: Array.isArray(set.resets) ? set.resets : [],
     recap: set.recap !== false, roast: ROASTS.includes(set.roast) ? set.roast : "clean",
     requests: role === "admin" ? rq.results : [],
     start,
@@ -630,6 +631,10 @@ const SESSION_ACTIONS = {
       if (cur.from === t && list.length === 1) cur.kind = value;
       else if (cur.kind !== value) list.push({ from: addDays(periodEnd(cur.kind, t), 1), kind: value });
       set.periods = list;
+      steps.push(setSettings());
+    } else if (op === "reset") {
+      // Everyone back to 0 from today: the current period's counting starts over today (days before it in this period count for nobody).
+      set.resets = (Array.isArray(set.resets) ? set.resets : []).filter(d => d < t).concat(t);
       steps.push(setSettings());
     } else if (op === "delete") {
       if (g === 1) throw new Oops("The family group can't be deleted.");

@@ -295,7 +295,7 @@ const CROWN = '<svg class="crown" viewBox="0 0 16 12" aria-hidden="true"><path f
 const state = {
 ready:false, view:"play", profileId:null,
 players:{}, scores:[], adj:[], champs:{}, talk:[], start:"",
-group: Number(recall("ww_group")) || null, groups:null, unread:{}, asks:[], gname:"", role:"", invite:"", requests:[], periods:[], recap:true, roast:"clean",
+group: Number(recall("ww_group")) || null, groups:null, unread:{}, asks:[], gname:"", role:"", invite:"", requests:[], periods:[], resets:[], recap:true, roast:"clean",
 gForm:{name:"", kind:"month"}, gArm:null, renameDraft:"",
 loaded:{players:false, scores:false, adjustments:false, champions:false},
 stale:false, error:null,
@@ -327,6 +327,9 @@ let i = 0; list.forEach((x,j) => { if(x.from <= d) i = j; });
 const kind = list[i].kind, [s, e] = periodBounds(kind, d), next = list[i+1];
 const start = [s, list[i].from, state.start].filter(Boolean).sort().pop();
 const end = next && next.from <= e ? addDays(next.from, -1) : e;
+// A reset (the admin's "Reset everyone to 0") starts this period's counting over on that day.
+const reset = (state.resets || []).filter(x => x > start && x <= end).pop();
+if(reset) return {kind, start: reset, end, id: kind === "month" ? d.slice(0,7) : start, reset};
 return {kind, start, end, id: kind === "month" ? d.slice(0,7) : start};
 }
 // Every finished period from the group's start to yesterday, oldest first.
@@ -352,7 +355,7 @@ const today = todayStr();
 const dates = []; for(let d = per.start; d <= per.end; d = addDays(d, 1)) dates.push(d);
 const rows = [];
 for(const p of playerList()){
-const adj = per.kind === "month" ? state.adj.find(a => a.player === p.id && a.month === per.id) : null;
+const adj = per.kind === "month" && !per.reset ? state.adj.find(a => a.player === p.id && a.month === per.id) : null;
 const byDate = {};
 // A missed day played late (s.late) counts only if played by the period's last day; after that it's for fun and stays a 7.
 for(const s of state.scores){ if(s.player === p.id && s.date >= per.start && s.date <= per.end && !(s.late && s.late > per.end)) byDate[s.date] = Number(s.guesses); }
@@ -513,7 +516,7 @@ const waiting = playerList().filter(p => !state.scores.some(x => x.player === p.
 return `${header()}${statusNote()}
 <section class="hero" aria-live="polite">${hero}</section>
 <section class="section"><h2>${esc(periodName(per, true))} standings</h2>
-${state.start && per.start === state.start && per.end >= t ? `<p class="note">This group started ${esc(dayLabel(state.start))}, so everyone started at 0 that day. Days before it don't count.</p>` : ""}${board}</section>
+${state.start && per.start === state.start && per.end >= t ? `<p class="note">This group started ${esc(dayLabel(state.start))}, so everyone started at 0 that day. Days before it don't count.</p>` : per.reset ? `<p class="note">Everyone was reset to 0 on ${esc(dayLabel(per.reset))}. Days before it don't count this ${per.kind === "month" ? "month" : "period"}.</p>` : ""}${board}</section>
 <section class="card">
 <div class="section"><h2>Today</h2>
 <div class="today-list">${todayChips || '<span class="note">No players yet.</span>'}</div></div>
@@ -805,7 +808,7 @@ if(!active.some(g => g.id === state.group)) setGroup(active.length ? active[0].i
 }
 function setGroup(id){
 state.group = id; store("ww_group", id == null ? null : String(id));
-Object.assign(state, {players:{}, scores:[], adj:[], champs:{}, talk:[], chat:[], chatLoaded:false, trial:[], start:"", gname:"", role:"", invite:"", requests:[], periods:[], recap:true, roast:"clean", ready:false, error:null, gArm:null, renameDraft:""});
+Object.assign(state, {players:{}, scores:[], adj:[], champs:{}, talk:[], chat:[], chatLoaded:false, trial:[], start:"", gname:"", role:"", invite:"", requests:[], periods:[], resets:[], recap:true, roast:"clean", ready:false, error:null, gArm:null, renameDraft:""});
 Object.keys(state.loaded).forEach(k => state.loaded[k] = false);
 if(id != null) refresh();
 }
@@ -838,7 +841,7 @@ state.gArm = null;
 if(op === "delete"){ await loadGroups(); setGroup(((state.groups || []).find(x => x.status === "active") || {}).id ?? null); go("board"); toast("Group deleted."); return; }
 apply(r);
 if(op === "rename"){ state.renameDraft = ""; await loadGroups(); }
-toast({approve:"They're in.", decline:"Declined.", remove:"Removed from the group.", makeAdmin:"They're an admin now.", rename:"Renamed.", newCode:"New link made. The old one stopped working.", recap:"Saved.", roast:"Saved.", period:"Saved."}[op] || "Saved.");
+toast({approve:"They're in.", decline:"Declined.", remove:"Removed from the group.", makeAdmin:"They're an admin now.", rename:"Renamed.", newCode:"New link made. The old one stopped working.", recap:"Saved.", roast:"Saved.", period:"Saved.", reset:"Everyone is back to 0."}[op] || "Saved.");
 }catch(e){ writeFailed(e); }
 render();
 }
@@ -1114,6 +1117,9 @@ ${soon || `<p class="note">${state.start === t ? "Today, the group's first day, 
 <label class="check"><input type="checkbox" data-action="gop" data-op="recap" ${state.recap ? "checked" : ""}> <span><strong>Weekly recap in the chat</strong><br><span class="note">The Announcer posts a recap here every Monday morning, and crowns each champ.</span></span></label>
 ${state.recap ? `<div class="field"><span class="lbl" id="gr-l">Recap roast level</span>
 <div class="chips" role="group" aria-labelledby="gr-l">${ROASTS.map(([k,l]) => `<button class="chip" data-action="gop" data-op="roast" data-v="${k}" aria-pressed="${state.roast === k}">${l}</button>`).join("")}</div></div>` : ""}
+<div class="field"><span class="lbl">Reset points</span>
+${arm === "reset" ? `<button class="btn small" style="background:var(--miss)" data-action="gop" data-op="reset">Tap again: everyone back to 0</button>` : `<button class="btn ghost small" data-action="garm" data-arm="reset">Reset everyone to 0</button>`}
+<p class="note">Starts this ${periodAt(t).kind === "month" ? "month" : "period"} over from today: earlier days stop counting for everyone, and the champ is whoever does best from here. Good right after you invite new people.</p></div>
 </section>` : "";
 const del = admin && state.group !== 1 ? (arm === "delete2"
 ? `<button class="btn" style="background:var(--miss)" data-action="gop" data-op="delete">Last chance: delete ${esc(state.gname)} for good</button>`
@@ -1385,7 +1391,7 @@ render();
 function apply(data){
 if(!data || data.group !== state.group) return; // an answer for a group this phone just switched away from
 state.gname = data.name || ""; state.role = data.role || ""; state.invite = data.invite || ""; state.requests = data.requests || [];
-state.periods = data.periods || []; state.recap = data.recap !== false; state.roast = data.roast || "clean";
+state.periods = data.periods || []; state.resets = data.resets || []; state.recap = data.recap !== false; state.roast = data.roast || "clean";
 const o = {}; (data.players || []).forEach(p => o[p.id] = p); state.players = o;
 state.scores = data.scores || [];
 state.adj = data.adj || [];
