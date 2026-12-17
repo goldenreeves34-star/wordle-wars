@@ -19,7 +19,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Libre+Franklin:wght@400;500;600;700;800;900&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
 <style>
 :root{
-/* Layout: one phone column under a fixed tab bar; every leaderboard row reads like a Wordle row */
+/* Layout: one phone column above a bottom tab bar; every leaderboard row reads like a Wordle row */
 --paper:#f2f3f0;
 --card:#ffffff;
 --ink:#1a1a1b;
@@ -52,6 +52,9 @@ color-scheme:dark;
 }
 *{box-sizing:border-box}
 html,body{margin:0; touch-action:manipulation}
+/* iPhone bar fix: iOS 26 can leave position:fixed bars floating mid-screen after the keyboard closes (WebKit bug 297779). So the page scrolls inside body, the window never scrolls, and bars use position:absolute instead of fixed. */
+html { height:100%; overflow:hidden; }
+body { height:100%; overflow-y:auto; }
 body{
 background:var(--paper); color:var(--ink); font-family:var(--body);
 font-size:16px; line-height:1.45; -webkit-font-smoothing:antialiased;
@@ -169,7 +172,7 @@ padding:15px 18px; border-radius:8px; background:var(--green); color:#fff; font:
 .dist .fill.top{background:var(--green)}
 .back{all:unset; cursor:pointer; font-weight:700; font-size:14px; color:var(--muted); display:inline-flex; gap:6px; align-items:center}
 /* Tabs */
-.tabs{position:fixed; left:0; right:0; bottom:0; z-index:5; background:var(--card); border-top:1px solid var(--line);
+.tabs{position:absolute; left:0; right:0; bottom:0; z-index:5; background:var(--card); border-top:1px solid var(--line);
 padding:8px 6px calc(12px + env(safe-area-inset-bottom))}
 .tabs-in{max-width:560px; margin:0 auto; display:grid; grid-template-columns:repeat(5,1fr); gap:2px}
 .tab{all:unset; cursor:pointer; text-align:center; padding:21px 2px 20px; font:800 13px/1 var(--body); letter-spacing:.03em;
@@ -201,9 +204,9 @@ text-transform:uppercase; color:var(--muted); border-radius:8px; position:relati
 .k.g{background:var(--green); color:#fff} .k.y{background:var(--yellow); color:#fff} .k.x{background:var(--key-miss); color:#fff}
 .k:focus-visible{outline:2px solid var(--ink); outline-offset:2px}
 .result{text-align:center; font:italic 400 30px/1.1 var(--serif); text-wrap:balance}
-.ask{position:fixed; inset:0; z-index:8; background:rgba(0,0,0,.45); display:flex; align-items:flex-end; justify-content:center; padding:16px 16px calc(16px + env(safe-area-inset-bottom))}
+.ask{position:absolute; inset:0; z-index:8; background:rgba(0,0,0,.45); display:flex; align-items:flex-end; justify-content:center; padding:16px 16px calc(16px + env(safe-area-inset-bottom))}
 .ask .card{width:100%; max-width:420px}
-.toast{position:fixed; left:50%; bottom:calc(132px + env(safe-area-inset-bottom)); transform:translateX(-50%);
+.toast{position:absolute; left:50%; bottom:calc(132px + env(safe-area-inset-bottom)); transform:translateX(-50%);
 background:var(--ink); color:var(--paper); padding:12px 16px; border-radius:8px; font-weight:700; font-size:15px;
 max-width:calc(100% - 32px); z-index:9; animation:pop .25s ease both}
 @keyframes pop{from{opacity:0; transform:translate(-50%,8px)} to{opacity:1; transform:translate(-50%,0)}}
@@ -413,7 +416,7 @@ else state.view = h;
 if(h === "admin"){ state.kickArm = null; loadAdmin(); }
 if(h === "chat"){ state.chatJump = true; loadChat(); }
 state.gArm = null;
-render(); window.scrollTo(0,0);
+render(); document.body.scrollTo(0,0);
 }
 /* ---------- Rendering ---------- */
 function titleTiles(){
@@ -601,7 +604,7 @@ try{
 const r = await call("chatGet", g); if(r.group !== state.group) return;
 const was = JSON.stringify(state.chat), first = !state.chatLoaded || state.chatJump; state.chatJump = false; state.chat = r.chat; state.chatLoaded = true;
 if(state.view === "chat"){ const last = state.chat[state.chat.length - 1]; if(last){ store("ww_seen_" + g, last.at); if(state.unread[g]){ state.unread[g] = 0; syncBadge(); } } }
-if(was !== JSON.stringify(state.chat) || first || state.view !== "chat"){ const atEnd = window.innerHeight + window.scrollY >= document.body.scrollHeight - 80; render(); if(state.view === "chat" && (atEnd || first)) window.scrollTo(0, document.body.scrollHeight); }
+if(was !== JSON.stringify(state.chat) || first || state.view !== "chat"){ const atEnd = document.body.clientHeight + document.body.scrollTop >= document.body.scrollHeight - 80; render(); if(state.view === "chat" && (atEnd || first)) document.body.scrollTo(0, document.body.scrollHeight); }
 }catch(e){}
 }
 async function chatPost(){
@@ -609,7 +612,7 @@ const text = state.chatDraft.trim().slice(0, TALK_MAX); if(!text || state.saving
 state.saving = true; render();
 try{ const r = await call("chatPost", state.group, text); state.chatDraft = ""; if(r.group === state.group){ state.chat = r.chat; const last = r.chat[r.chat.length - 1]; if(last) store("ww_seen_" + r.group, last.at); } }
 catch(e){ writeFailed(e); }
-state.saving = false; render(); window.scrollTo(0, document.body.scrollHeight);
+state.saving = false; render(); document.body.scrollTo(0, document.body.scrollHeight);
 }
 async function chatDelete(id){
 try{ const r = await call("chatDelete", state.group, id); state.gArm = null; if(r.group === state.group) state.chat = r.chat; toast("Deleted."); }
@@ -1525,6 +1528,8 @@ function settleTabs(){ requestAnimationFrame(replaceTabs); setTimeout(replaceTab
 document.addEventListener("visibilitychange", () => { if(document.visibilityState === "visible") settleTabs(); });
 window.addEventListener("pageshow", settleTabs);
 window.addEventListener("resize", settleTabs);
+// The keyboard can nudge the window; this page never scrolls the window, so put it back once typing ends.
+addEventListener("focusout", function(){ setTimeout(function(){ var a = document.activeElement; if (!a || !a.matches("input,textarea,select")) scrollTo(0, 0); }, 100); });
 })();
 </script>
 </body>
